@@ -41,7 +41,6 @@ tihng->thing
 togehter->together
 mkae->make
 htey->they
-familiar->familiar
 # Mechanical: extra or missing characters
 abbout->about
 comming->coming
