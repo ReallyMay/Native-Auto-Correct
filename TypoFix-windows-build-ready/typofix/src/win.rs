@@ -728,6 +728,16 @@ fn process_name(window: HWND) -> String {
 /// `release` is for picks made with a modifier still down.
 fn send(action: Action, release: bool) {
     let Action::Replace { back, text, enter } = action else { return };
+    // Releasing a modifier synthetically must also consume its eventual physical
+    // keyup. Otherwise the target receives an unmatched release after the replacement.
+    if release {
+        let modifiers = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU];
+        let held_physical = modifiers.into_iter()
+            .filter(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0)
+            .map(|vk| vk.0)
+            .collect::<Vec<_>>();
+        with(|a| a.swallowed_keys.extend(held_physical));
+    }
     let mut inputs = if release { releases() } else { Vec::new() };
     let mut tap = |vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS| {
         inputs.push(input(vk, scan, flags, OURS));
@@ -778,14 +788,14 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         // Once a physical keydown is consumed, swallow auto-repeat keydowns too.
         // Otherwise a held/repeating Backspace can undo the correction, then send
         // subsequent Backspaces to the target and erase the restored word.
-        if down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY
+        if down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY && k.dwExtraInfo != REPLAY_PICK
             && with(|a| a.swallowed_keys.contains(&vk.0)).unwrap_or(false)
         {
             return LRESULT(1);
         }
         // A consumed keydown must have its matching keyup consumed as well. Passing
         // an orphan keyup through can leave native controls in inconsistent states.
-        if !down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY
+        if !down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY && k.dwExtraInfo != REPLAY_PICK
             && with(|a| a.swallowed_keys.remove(&vk.0)).unwrap_or(false)
         {
             return LRESULT(1);
