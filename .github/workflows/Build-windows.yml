@@ -32,6 +32,10 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Run unit tests
+        working-directory: TypoFix-windows-build-ready/typofix
+        run: cargo test --locked
+
       - name: Build release executable
         working-directory: TypoFix-windows-build-ready/typofix
         run: cargo build --locked --release
