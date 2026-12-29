@@ -785,6 +785,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         if down && k.dwExtraInfo != OURS {
             // injections happen outside the borrow
             if let Some(Some(again)) = with(|a| a.defer(k)) {
+                // The physical keydown was consumed while it was queued. Consume
+                // its matching keyup too; otherwise the target sees an orphan release.
+                with(|a| { a.swallowed_keys.insert(vk.0); });
                 inject(&again);
                 return LRESULT(1);
             }
