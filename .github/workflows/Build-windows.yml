@@ -46,7 +46,7 @@ jobs:
           $project = "TypoFix-windows-build-ready/typofix"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "$project/target/release/typofix.exe" dist/
-          Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt" dist/
+          Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt", "$project/typing_typos.txt" dist/
           Copy-Item "$project/DICTIONARY-LICENSE.txt", "$project/README.md" dist/
 
       - name: Upload Windows build
