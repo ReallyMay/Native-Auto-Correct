@@ -417,7 +417,8 @@ pub struct Engine {
     auto_cap: Option<char>,
     declined: Option<char>,
     rejected_word: Option<String>, // keep alternatives visible after undoing an automatic correction
-    undo: Option<(String, String)>, // (what we put on screen, what was there)
+    undo: Option<(String, String)>, // automatic correction undo: (shown, original)
+    manual_undo: Option<(String, String)>, // accepted suggestion undo: (shown, original word)
     ignored: HashSet<String>,
     cycle: Option<Cycle>,
     rejected_feedback: Option<(String, String)>,
@@ -557,6 +558,7 @@ impl Engine {
 
     pub fn on_char(&mut self, c: char, dict: &Dictionary) -> Action {
         self.rejected_word = None;
+        self.manual_undo = None;
         let just_corrected = self.undo.take().is_some();
         self.accepted_feedback = false;
         self.auto_cap = None;
@@ -653,6 +655,17 @@ impl Engine {
                 return replace(shown.chars().count(), original);
             }
         }
+        // A single Backspace immediately after a manual suggestion acceptance
+        // reopens the word as it was before that choice. This lets the user
+        // reconsider the suggestion without having to reconstruct the original.
+        if let Some((shown, original)) = self.manual_undo.take() {
+            if !self.hold {
+                self.edit(shown.chars().count(), &original);
+                self.undo = None;
+                self.rejected_word = None;
+                return replace(shown.chars().count(), original);
+            }
+        }
         if self.text.pop().is_none() {
             // deleting text we never saw
             (self.start, self.blind) = (false, true);
@@ -698,19 +711,20 @@ impl Engine {
             return Action::Pass;
         }
         let mut new = suggestion.to_string();
-        let back = if let Some(last) = self.lingering() {
-            last.chars().count() + 1
+        let (back, original) = if let Some(last) = self.lingering() {
+            (last.chars().count() + 1, last.to_string())
         } else {
             if self.opts.capitalization && self.sentence_start() {
                 new = capitalize(&new);
             }
-            self.current_word().chars().count()
+            (self.current_word().chars().count(), self.current_word().to_string())
         };
         if back == 0 {
             return Action::Pass;
         }
         new.push(' ');
         self.edit(back, &new);
+        self.manual_undo = Some((new.clone(), original));
         (self.undo, self.auto_cap, self.no_cap) = (None, None, false);
         replace(back, new)
     }
@@ -973,6 +987,36 @@ mod tests {
         }
         assert_eq!(e.suggestions(&d), ["it's"]);
         assert_eq!(e.accept("it's"), replace(4, "it's ".into()));
+    }
+
+    #[test]
+    fn manual_suggestion_backspace_restores_original_for_reselection() {
+        let mut e = Engine::default();
+        let d = dict();
+        for c in "Whole".chars() { assert_eq!(e.on_char(c, &d), Action::Pass); }
+
+        let first = e.accept("Wholesome");
+        assert_eq!(first, replace(5, "Wholesome ".into()));
+        assert_eq!(e.on_backspace(), replace(10, "Whole".into()));
+        assert_eq!(e.current_word(), "Whole");
+
+        // A second choice is based on the restored word, not the previous fix.
+        assert_eq!(e.accept("Wholesale"), replace(5, "Wholesale ".into()));
+        assert_eq!(e.on_backspace(), replace(10, "Whole".into()));
+        assert_eq!(e.accept("Wholehearted"), replace(5, "Wholehearted ".into()));
+    }
+
+    #[test]
+    fn typing_after_manual_acceptance_cancels_reconsideration_undo() {
+        let mut e = Engine::default();
+        let d = dict();
+        for c in "Whole".chars() { e.on_char(c, &d); }
+        assert_eq!(e.accept("Wholesome"), replace(5, "Wholesome ".into()));
+        // Once the user continues typing, Backspace is an ordinary character edit,
+        // not a request to roll back the earlier suggestion.
+        assert_eq!(e.on_char('x', &d), Action::Pass);
+        assert_eq!(e.on_backspace(), Action::Pass);
+        assert_eq!(e.current_word(), "Wholesomex");
     }
 
     #[test]
