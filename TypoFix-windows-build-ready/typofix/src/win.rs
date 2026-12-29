@@ -62,6 +62,8 @@ const ID_KEY: usize = 31;
 const ID_EMOJI_MODIFIER: usize = 32;
 const ID_EMOJI_KEY: usize = 33;
 const ID_POSITION: usize = 34;
+const ID_ACCEPT_MODIFIER: usize = 35;
+const ID_ACCEPT_KEY: usize = 36;
 const CB_ADD: u32 = 0x143;
 const CB_GET: u32 = 0x147;
 const CB_SET: u32 = 0x14E;
@@ -112,6 +114,11 @@ struct App {
     emoji_capturing: bool,
     position_combo: HWND,
     popup_position: usize,
+    accept_modifier: usize,
+    accept_accept_key: u16,
+    accept_combo: HWND,
+    accept_button: HWND,
+    accept_capturing: bool,
     tap: Option<Instant>,
     release: bool, // the next thing sent must first let go of modifiers
     highlighted: Option<usize>, // highlighted suggestion; text is not changed until accepted
@@ -212,6 +219,10 @@ impl App {
                 self.emoji_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
             } else if k.trim() == "emoji_key" {
                 self.emoji_accept_key = v.trim().parse().unwrap_or(VK_SPACE.0);
+            } else if k.trim() == "accept_mod" {
+                self.accept_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(NO_MODIFIER);
+            } else if k.trim() == "accept_key" {
+                self.accept_accept_key = v.trim().parse().unwrap_or(VK_SPACE.0);
             } else if k.trim() == "popup_position" {
                 self.popup_position = v.trim().parse().unwrap_or(0).min(2);
             } else if let Some(i) = SLIDERS.iter().position(|c| c.0 == k.trim()) {
@@ -256,6 +267,7 @@ impl App {
         }
         out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
         out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
+        out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
         out += &format!("exclude={}\n", self.exclude.join(","));
         let dir = data_dir();
         let _ = std::fs::write(dir.join("settings.ini"), out);
@@ -282,10 +294,13 @@ impl App {
             SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
             SendMessageW(self.emoji_combo, CB_SET, WPARAM(self.emoji_modifier), LPARAM(0));
             SendMessageW(self.position_combo, CB_SET, WPARAM(self.popup_position), LPARAM(0));
+            SendMessageW(self.accept_combo, CB_SET, WPARAM(self.accept_modifier), LPARAM(0));
             let label = if self.capturing { "Press a key (Esc = tap)".into() } else { key_name(self.accept_key) };
             let _ = SetWindowTextW(self.key_button, &HSTRING::from(label));
             let emoji_label = if self.emoji_capturing { "Press emoji key".into() } else { key_name(self.emoji_accept_key) };
+            let accept_label = if self.accept_capturing { "Press accept key".into() } else { key_name(self.accept_accept_key) };
             let _ = SetWindowTextW(self.emoji_key_button, &HSTRING::from(emoji_label));
+            let _ = SetWindowTextW(self.accept_button, &HSTRING::from(accept_label));
         }
     }
 
@@ -369,6 +384,14 @@ impl App {
         }
     }
 
+    fn capture_accept(&mut self, vk: VIRTUAL_KEY) {
+        self.accept_capturing = false;
+        self.accept_accept_key = if vk == VK_ESCAPE { VK_SPACE.0 } else { vk.0 };
+        self.apply();
+        self.save_settings();
+        unsafe { let _ = SetWindowTextW(self.status, w!("Suggestion acceptance key saved.")); }
+    }
+
     fn capture_emoji(&mut self, vk: VIRTUAL_KEY) {
         self.emoji_capturing = false;
         self.emoji_accept_key = if vk == VK_ESCAPE { VK_SPACE.0 } else { vk.0 };
@@ -409,8 +432,10 @@ impl App {
         let held_mods = held();
         let modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.modifier));
         let emoji_modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.emoji_modifier));
+        let accept_modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.accept_modifier));
         let is_pick = (vk.0 == self.accept_key && self.accept_key != TAP && modifier_ok)
-            || (vk.0 == self.emoji_accept_key && emoji_modifier_ok);
+            || (vk.0 == self.emoji_accept_key && emoji_modifier_ok)
+            || (vk.0 == self.accept_accept_key && accept_modifier_ok);
         if is_pick {
             // Preserve the virtual key: replaying its Unicode character would type
             // the shortcut into the word instead of selecting the next suggestion.
@@ -436,6 +461,14 @@ impl App {
         const PASS: (Action, bool) = (Action::Pass, false);
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         let replay_pick = k.dwExtraInfo == REPLAY_PICK;
+        if self.accept_capturing && !is_modifier(vk) {
+            if unsafe { GetForegroundWindow() } == self.window {
+                self.capture_accept(vk);
+                return (Action::Pass, true);
+            }
+            self.accept_capturing = false;
+            self.apply();
+        }
         if self.emoji_capturing && !is_modifier(vk) {
             if unsafe { GetForegroundWindow() } == self.window {
                 self.capture_emoji(vk);
@@ -484,6 +517,15 @@ impl App {
         let pressed = held();
         let modifier_ok = (0..3).all(|m| pressed[m] == (m == self.modifier));
         let emoji_modifier_ok = (0..3).all(|m| pressed[m] == (m == self.emoji_modifier));
+        let accept_modifier_ok = (0..3).all(|m| pressed[m] == (m == self.accept_modifier));
+        if vk.0 == self.accept_accept_key && (accept_modifier_ok || replay_pick) {
+            if let Some(i) = self.highlighted {
+                if let Some(action) = self.choose(i) {
+                    self.release = true;
+                    return (action, true);
+                }
+            }
+        }
         if vk.0 == self.emoji_accept_key && (emoji_modifier_ok || replay_pick) {
             if let Some(i) = self.suggestions.iter().position(|s| !s.chars().any(char::is_alphabetic)) {
                 if let Some(action) = self.choose(i) {
@@ -498,16 +540,6 @@ impl App {
             if let Some(a) = self.choose(n) {
                 self.release = true;
                 return (a, true);
-            }
-        }
-        // Space accepts the highlighted suggestion. The suggestion is applied only
-        // here (or through the configured pick shortcut / mouse click), never while browsing.
-        if vk == VK_SPACE {
-            if let Some(i) = self.highlighted {
-                if let Some(action) = self.choose(i) {
-                    self.release = true;
-                    return (action, true);
-                }
             }
         }
         // Whatever was suggested belongs to the text as it was before this key.
@@ -1367,6 +1399,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         let _ = SetFocus(a.window);
                     });
                 }
+                ID_ACCEPT_MODIFIER if (wp.0 >> 16) == 1 => {
+                    let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
+                    with(|a| { a.load_settings(); a.accept_modifier = choice.min(NO_MODIFIER); a.apply(); a.save_settings(); });
+                }
+                ID_ACCEPT_KEY => {
+                    with(|a| { a.accept_capturing = true; a.apply(); let _ = SetFocus(a.window); });
+                }
                 ID_EMOJI_MODIFIER if (wp.0 >> 16) == 1 => {
                     let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
                     with(|a| { a.load_settings(); a.emoji_modifier = choice.min(NO_MODIFIER); a.apply(); a.save_settings(); });
@@ -1549,7 +1588,7 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(710), None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(742), None, None, instance, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         // rounded corners and a soft border on Windows 11; ignored on Windows 10
@@ -1576,7 +1615,7 @@ pub fn run() -> Result<()> {
             tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
             SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
         }
-        control(w!("STATIC"), "Pick word / emoji", 0, 376, 90, 16, 0)?;
+        control(w!("STATIC"), "Suggestion browse", 0, 376, 90, 16, 0)?;
         // CBS_DROPDOWNLIST; a combo box's height includes its open list
         let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(372), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
         SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
@@ -1584,24 +1623,29 @@ pub fn run() -> Result<()> {
             SendMessageW(combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
         }
         let key_button = control(w!("BUTTON"), "", 0, 372, 130, 184, ID_KEY)?;
-        control(w!("STATIC"), "Emoji shortcut", 0, 404, 90, 16, 0)?;
-        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
+        control(w!("STATIC"), "Accept selected", 0, 404, 90, 16, 0)?;
+        let accept_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(70), s(140), window, HMENU(ID_ACCEPT_MODIFIER as *mut _), instance, None)?;
+        SendMessageW(accept_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        for name in MODIFIERS { SendMessageW(accept_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
+        let accept_button = control(w!("BUTTON"), "", 0, 400, 130, 184, ID_ACCEPT_KEY)?;
+        control(w!("STATIC"), "Emoji shortcut", 0, 436, 90, 16, 0)?;
+        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(432), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
         SendMessageW(emoji_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS { SendMessageW(emoji_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        let emoji_key_button = control(w!("BUTTON"), "", 0, 400, 130, 184, ID_EMOJI_KEY)?;
-        control(w!("STATIC"), "Popup position", 0, 432, 90, 16, 0)?;
-        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(428), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
+        let emoji_key_button = control(w!("BUTTON"), "", 0, 432, 130, 184, ID_EMOJI_KEY)?;
+        control(w!("STATIC"), "Popup position", 0, 464, 90, 16, 0)?;
+        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(460), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
         SendMessageW(position_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in ["Automatic", "Above caret", "Below caret"] { SendMessageW(position_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        control(w!("BUTTON"), "Download typo list", 0, 464, 140, 16, ID_DOWNLOAD)?;
-        control(w!("BUTTON"), "Open data folder", 0, 464, 140, 164, ID_FILE)?;
-        control(w!("BUTTON"), "Personal dictionary", 0, 496, 140, 16, ID_PERSONAL)?;
-        control(w!("BUTTON"), "Edit excluded apps", 0, 496, 140, 164, ID_EXCLUSIONS)?;
-        control(w!("BUTTON"), "You Suck at Typing", 0, 526, 140, 16, ID_STATS)?;
-        control(w!("BUTTON"), "Backup / Restore", 0, 526, 140, 164, ID_BACKUP)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 556, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 578, 346, 16, 0)?;
-        let status = control(w!("STATIC"), "", 0, 608, 346, 16, 0)?;
+        control(w!("BUTTON"), "Download typo list", 0, 496, 140, 16, ID_DOWNLOAD)?;
+        control(w!("BUTTON"), "Open data folder", 0, 496, 140, 164, ID_FILE)?;
+        control(w!("BUTTON"), "Personal dictionary", 0, 528, 140, 16, ID_PERSONAL)?;
+        control(w!("BUTTON"), "Edit excluded apps", 0, 528, 140, 164, ID_EXCLUSIONS)?;
+        control(w!("BUTTON"), "You Suck at Typing", 0, 558, 140, 16, ID_STATS)?;
+        control(w!("BUTTON"), "Backup / Restore", 0, 558, 140, 164, ID_BACKUP)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 588, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 610, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 640, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
@@ -1621,6 +1665,11 @@ pub fn run() -> Result<()> {
             emoji_capturing: false,
             position_combo,
             popup_position: 0,
+            accept_modifier: NO_MODIFIER,
+            accept_accept_key: VK_SPACE.0,
+            accept_combo,
+            accept_button,
+            accept_capturing: false,
             tap: None,
             highlighted: None,
             release: false,
