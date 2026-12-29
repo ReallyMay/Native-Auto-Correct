@@ -816,10 +816,10 @@ fn set_native_autocorrect(disabled: bool) -> bool {
             HKEY_CURRENT_USER,
             w!("Software\\\\Microsoft\\\\TabletTip\\\\1.7"),
             w!("EnableAutocorrection"),
-            REG_VALUE_TYPE(REG_DWORD.0),
+            REG_DWORD.0,
             Some((&value as *const u32).cast()),
             std::mem::size_of::<u32>() as u32,
-        ).is_ok()
+        ).0 == 0
     }
 }
 
@@ -1479,14 +1479,14 @@ pub fn run() -> Result<()> {
         }
         control(w!("STATIC"), "Pick word / emoji", 0, 376, 90, 16, 0)?;
         // CBS_DROPDOWNLIST; a combo box's height includes its open list
-        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
+        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(372), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
         SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS {
             SendMessageW(combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
         }
         let key_button = control(w!("BUTTON"), "", 0, 372, 130, 184, ID_KEY)?;
         control(w!("STATIC"), "Emoji shortcut", 0, 404, 90, 16, 0)?;
-        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(372), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
+        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
         SendMessageW(emoji_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS { SendMessageW(emoji_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
         let emoji_key_button = control(w!("BUTTON"), "", 0, 400, 130, 184, ID_EMOJI_KEY)?;
