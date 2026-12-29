@@ -152,7 +152,7 @@ impl Dictionary {
 
     pub fn suggest(&self, word: &str) -> Vec<String> {
         let lower = word.to_lowercase();
-        if lower.chars().count() < 2 || self.blocked.contains(&lower) {
+        if lower.chars().count() < 2 {
             return Vec::new();
         }
         let mut out: Vec<&str> = Vec::new();
@@ -402,6 +402,7 @@ pub struct Engine {
     no_cap: bool,  // the user refused a capital for this word
     auto_cap: Option<char>,
     declined: Option<char>,
+    rejected_word: Option<String>, // keep alternatives visible after undoing an automatic correction
     undo: Option<(String, String)>, // (what we put on screen, what was there)
     ignored: HashSet<String>,
     cycle: Option<Cycle>,
@@ -460,7 +461,7 @@ impl Engine {
     pub fn suggestions(&self, dict: &Dictionary) -> Vec<String> {
         match self.lingering() {
             Some(last) if !self.blind => variant(last).map(|v| match_case(last, v)).into_iter().collect(),
-            _ => dict.suggest(self.current_word()),
+            _ => dict.suggest(self.rejected_word.as_deref().unwrap_or_else(|| self.current_word())),
         }
     }
 
@@ -538,6 +539,7 @@ impl Engine {
     }
 
     pub fn on_char(&mut self, c: char, dict: &Dictionary) -> Action {
+        self.rejected_word = None;
         let just_corrected = self.undo.take().is_some();
         self.accepted_feedback = false;
         self.auto_cap = None;
@@ -620,6 +622,7 @@ impl Engine {
 
     pub fn on_backspace(&mut self) -> Action {
         self.cycle = None;
+        self.rejected_word = None;
         self.rejected_feedback = None;
         self.declined = self.auto_cap.take();
         if let Some((shown, original)) = self.undo.take() {
@@ -627,7 +630,8 @@ impl Engine {
                 let word = original.trim_end_matches(|c| !is_word_char(c)).to_lowercase();
                 self.ignored.insert(word.clone());
                 let replacement = shown.trim_end_matches(|c: char| !is_word_char(c)).to_lowercase();
-                self.rejected_feedback = Some((word, replacement));
+                self.rejected_feedback = Some((word.clone(), replacement));
+                self.rejected_word = Some(word);
                 self.edit(shown.chars().count(), &original);
                 return replace(shown.chars().count(), original);
             }
@@ -772,6 +776,17 @@ mod tests {
         assert!(d.suggest("teh").is_empty());
         assert!(d.fix("teh").is_none());
         assert!(d.suggest("TypoFix").is_empty());
+    }
+
+    #[test]
+    fn rejected_word_keeps_alternatives_visible() {
+        let mut e = Engine::default();
+        let d = dict().with_profile(Vec::<String>::new(), vec!["teh->the".to_string()]);
+        for c in "teh ".chars() { e.on_char(c, &d); }
+        assert!(matches!(e.on_backspace(), Action::Replace { .. }));
+        assert_eq!(e.suggestions(&d), ["the"]);
+        e.on_char('x', &d);
+        assert!(e.suggestions(&d).is_empty());
     }
 
     #[test]
