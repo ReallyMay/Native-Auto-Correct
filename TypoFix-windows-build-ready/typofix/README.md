@@ -25,7 +25,7 @@ save the list as `typos.txt`, and put it in the data folder (**Open data folder*
   Obvious questions ("how are you") get a question mark instead. It does not add commas.
 
 ## Also
-- Settings has separate word-suggestion and emoji opacity sliders, a size slider, and automatic / above-caret / below-caret placement. The **Disable Windows built-in autocorrect** option switches off the per-user Windows touch-keyboard autocorrection preference; restart open native text apps for the change to take effect.
+- Settings has separate word-suggestion and emoji opacity sliders, a size slider, and automatic / above-caret / below-caret placement. The **Disable Windows built-in autocorrect** option switches off the per-user Windows hardware-keyboard autocorrection preference; restart open native text apps for the change to take effect.
 - "its", "were", "well", "ill" and similar are never changed automatically. The box offers
   "it's", "we're" and so on, also just after you press space: click it or tap Shift.
 - Unknown words are matched with up to 1 slip (3 letters or fewer), 2 (4 to 6) or 3 (7 or more).
