@@ -66,9 +66,14 @@ reports them to Windows; pause the app (untick Enabled) if you want to be certai
 - After clicking into the middle of text it waits for a new sentence before capitalizing.
 - Some apps draw their own text boxes, so the suggestion box or capitalization may be off.
 
-## Input diagnostics (optional)
+## Input and performance diagnostics (optional)
 
-Enable **Enable input diagnostics** in the TypoFix settings window to record keyboard-hook and text-replacement events. Use **Show log file** beside it to open File Explorer with `%APPDATA%\\TypoFix\\diagnostics.log` selected. Diagnostics record event types, virtual-key/scan codes, timing, replacement lengths, injection counts, and recovery events; they do not record the text typed or replacement words. Logging is off by default and can be switched off at any time from the same checkbox. The hook sends entries to a bounded background queue and never waits for disk writes.
+Use **Start logging (new file)** to begin a session, then **Stop logging** when finished. Each session creates two separate files in `%APPDATA%\\TypoFix`:
+
+- `diagnostics-<timestamp>-<process-id>.log` records keyboard-hook events, virtual-key/scan codes, timing, replacement lengths, injection counts, and recovery events. It never records typed text or replacement words.
+- `performance-<timestamp>-<process-id>.log` records a lightweight process sample every five seconds: CPU usage, working-set memory, private bytes, page faults, and open handle count. These trends can help identify sustained memory/resource growth across a long session.
+
+Both logs are opt-in and use a background worker so the keyboard hook never waits for disk writes. Performance samples describe TypoFix itself, not total system resource usage. A rising memory trend is an investigation signal, not proof of a leak; compare sustained growth over time and account for normal caching and workload changes.
 
 ## Build from source
 Install Rust from https://rustup.rs, then run `cargo build --release` in this folder.
