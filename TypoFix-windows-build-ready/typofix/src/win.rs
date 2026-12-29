@@ -124,6 +124,7 @@ struct App {
     last_fg: HWND,
     excluded_now: bool,
     in_flight: u32, // corrections sent but not yet delivered
+    pending_picks: u32, // rapid modifier taps queued until the current replacement completes
     replays: u32,   // held-back keys not yet delivered
     swallowed_keys: HashSet<u16>, // keydowns consumed by TypoFix; consume their matching keyups too
     since: Instant,
@@ -290,6 +291,7 @@ impl App {
     }
 
     fn lose_track(&mut self) {
+        self.pending_picks = 0;
         self.engine.reset();
         self.hide_popup();
         focus::invalidate();
@@ -348,13 +350,21 @@ impl App {
                 self.tap = Some(Instant::now());
             }
         } else if self.tap.take().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
-            let action = self.choose(0, true);
-            // A Shift keydown has already reached the target app. Balance it with
-            // an injected keyup before typing the replacement, then swallow the
-            // physical keyup so Shift cannot remain logically held during SendInput.
-            let swallow = action.is_some() && (self.modifier == 2 || self.modifier == 0);
-            if swallow && self.modifier == 0 {
-                inject(&[input(vk, 0, KEYEVENTF_KEYUP, OURS)]);
+            // A rapid second/third tap must not start another delete-and-type
+            // sequence while the previous one is still being delivered. Queue the
+            // cycle step and let the completion marker drain it in order.
+            let queued = self.in_flight > 0;
+            let action = if queued {
+                self.pending_picks = self.pending_picks.saturating_add(1);
+                None
+            } else {
+                self.choose(0, true)
+            };
+            // Shift/Alt keydown has already reached the target. Balance it now if
+            // we consume the physical keyup, including when the pick is queued.
+            let swallow = (action.is_some() || queued) && (self.modifier == 2 || self.modifier == 0);
+            if swallow {
+                inject(&[input(vk, 0, if self.modifier == 2 { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) } | KEYEVENTF_KEYUP, OURS)]);
             }
             return (action, swallow);
         }
@@ -403,7 +413,7 @@ impl App {
     /// of it, so hold it back and queue it again behind the correction.
     fn defer(&mut self, k: &KBDLLHOOKSTRUCT) -> Option<Vec<INPUT>> {
         if self.since.elapsed() > Duration::from_millis(500) {
-            (self.in_flight, self.replays) = (0, 0); // Windows dropped something
+            (self.in_flight, self.replays, self.pending_picks) = (0, 0, 0); // Windows dropped something
         }
         let replayed = k.dwExtraInfo == REPLAY || k.dwExtraInfo == REPLAY_PICK;
         if replayed {
@@ -781,7 +791,16 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
         if k.dwExtraInfo == DONE {
-            with(|a| a.in_flight = a.in_flight.saturating_sub(1));
+            let next = with(|a| {
+                a.in_flight = a.in_flight.saturating_sub(1);
+                if a.in_flight == 0 && a.pending_picks > 0 {
+                    a.pending_picks -= 1;
+                    a.choose(0, true)
+                } else { None }
+            }).flatten();
+            if let Some(action) = next {
+                send(action, true);
+            }
             return LRESULT(1);
         }
         // REPLAY_PICK is an internal shortcut event. Its keydown is inspected below
@@ -1615,6 +1634,7 @@ pub fn run() -> Result<()> {
             picked: false,
             release: false,
             in_flight: 0,
+            pending_picks: 0,
             replays: 0,
             swallowed_keys: HashSet::new(),
             since: Instant::now(),
