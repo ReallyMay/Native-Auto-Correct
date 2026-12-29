@@ -56,6 +56,10 @@ reports them to Windows; pause the app (untick Enabled) if you want to be certai
 - After clicking into the middle of text it waits for a new sentence before capitalizing.
 - Some apps draw their own text boxes, so the suggestion box or capitalization may be off.
 
+## Input diagnostics (optional)
+
+For troubleshooting keyboard-hook or text-replacement issues, close TypoFix, set the user environment variable `TYPOFIX_DIAGNOSTICS=1`, then start TypoFix again. On Windows, run `setx TYPOFIX_DIAGNOSTICS 1` in Command Prompt and reopen TypoFix (existing processes do not receive newly set environment variables). Diagnostics are appended to `%APPDATA%\\TypoFix\\diagnostics.log`. They record event types, virtual-key/scan codes, timing, replacement lengths, injection counts, and recovery events; they do not record the text typed or the replacement words. The keyboard hook sends log entries to a bounded background queue and never waits for disk writes. To disable logging, run `setx TYPOFIX_DIAGNOSTICS 0` and restart TypoFix. You can also delete the log file after sharing it.
+
 ## Build from source
 Install Rust from https://rustup.rs, then run `cargo build --release` in this folder.
 
