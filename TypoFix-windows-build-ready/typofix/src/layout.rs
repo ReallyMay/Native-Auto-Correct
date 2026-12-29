@@ -18,7 +18,7 @@ pub fn place_popup_at(anchor: (i32, i32, i32, i32), work: (i32, i32, i32, i32),
     let y = match preference {
         1 => above.max(top).min(bottom - height),
         2 => below,
-        _ if above >= top => above,
+        _ if above >= top => above.min(bottom - height).max(top),
         _ => below,
     };
     (x, y, width, height)
