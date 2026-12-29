@@ -66,6 +66,7 @@ pub struct Dictionary {
     words: Vec<String>, // most frequent first
     masks: Vec<u32>,    // letters in each word
     known: HashSet<String>,
+    blocked: HashSet<String>,
 }
 
 impl Dictionary {
@@ -99,6 +100,7 @@ impl Dictionary {
             return None;
         }
         let listed = self.typos.get(&lower).is_some_and(|f| f.len() > 1);
+        if self.blocked.contains(&lower) { return None; }
         if !listed && self.known.contains(&lower) {
             return None;
         }
@@ -127,13 +129,22 @@ impl Dictionary {
         }
     }
 
+    /// Adds custom vocabulary and persistently rejected automatic corrections.
+    pub fn with_profile(mut self, personal_words: impl IntoIterator<Item = String>, rejected: impl IntoIterator<Item = String>) -> Self {
+        self.known.extend(personal_words.into_iter().map(|w| w.to_lowercase()));
+        self.blocked.extend(rejected.into_iter().map(|line| line.split_once("->").map(|p| p.0.to_lowercase()).unwrap_or_default()).filter(|w| !w.is_empty()));
+        self
+    }
+
     pub fn typo_count(&self) -> usize {
         self.typos.len()
     }
 
     /// Only unambiguous entries are replaced automatically.
     fn fix(&self, word: &str) -> Option<&str> {
-        match self.typos.get(&word.to_lowercase())?.as_slice() {
+        let lower = word.to_lowercase();
+        if self.blocked.contains(&lower) { return None; }
+        match self.typos.get(&lower)?.as_slice() {
             [only] => Some(only),
             _ => None,
         }
@@ -141,7 +152,7 @@ impl Dictionary {
 
     pub fn suggest(&self, word: &str) -> Vec<String> {
         let lower = word.to_lowercase();
-        if lower.chars().count() < 2 {
+        if lower.chars().count() < 2 || self.blocked.contains(&lower) {
             return Vec::new();
         }
         let mut out: Vec<&str> = Vec::new();
@@ -394,6 +405,7 @@ pub struct Engine {
     undo: Option<(String, String)>, // (what we put on screen, what was there)
     ignored: HashSet<String>,
     cycle: Option<Cycle>,
+    rejected_feedback: Option<(String, String)>,
 }
 
 /// Lets the same shortcut step through the other suggestions.
@@ -600,11 +612,14 @@ impl Engine {
 
     pub fn on_backspace(&mut self) -> Action {
         self.cycle = None;
+        self.rejected_feedback = None;
         self.declined = self.auto_cap.take();
         if let Some((shown, original)) = self.undo.take() {
             if !self.hold {
                 let word = original.trim_end_matches(|c| !is_word_char(c)).to_lowercase();
-                self.ignored.insert(word);
+                self.ignored.insert(word.clone());
+                let replacement = shown.trim_end_matches(|c: char| !is_word_char(c)).to_lowercase();
+                self.rejected_feedback = Some((word, replacement));
                 self.edit(shown.chars().count(), &original);
                 return replace(shown.chars().count(), original);
             }
@@ -615,6 +630,9 @@ impl Engine {
         }
         Action::Pass
     }
+
+    /// Returns the correction rejected by the latest Backspace, if any.
+    pub fn take_rejected_feedback(&mut self) -> Option<(String, String)> { self.rejected_feedback.take() }
 
     /// Uses suggestion `i` and remembers the rest.
     pub fn pick(&mut self, list: &[String], i: usize) -> Action {
@@ -709,6 +727,23 @@ mod tests {
 
     fn run(keys: &str) -> String {
         typing(&mut Engine::default(), keys)
+    }
+
+    #[test]
+    fn rejected_corrections_are_reported_for_persistent_learning() {
+        let mut e = Engine::default();
+        let d = dict();
+        e.on_char('t', &d); e.on_char('e', &d); e.on_char('h', &d);
+        assert!(matches!(e.on_char(' ', &d), Action::Replace { .. }));
+        assert!(matches!(e.on_backspace(), Action::Replace { .. }));
+        assert_eq!(e.take_rejected_feedback(), Some(("teh".into(), "the".into())));
+    }
+
+    #[test]
+    fn personal_words_and_rejected_fixes_change_suggestions() {
+        let d = dict().with_profile(vec!["TypoFix".to_string()], vec!["teh->the".to_string()]);
+        assert!(d.suggest("teh").is_empty());
+        assert!(d.suggest("TypoFix").is_empty());
     }
 
     #[test]
