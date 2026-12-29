@@ -784,6 +784,11 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             with(|a| a.in_flight = a.in_flight.saturating_sub(1));
             return LRESULT(1);
         }
+        // REPLAY_PICK is an internal shortcut event. Its keydown is inspected below
+        // to choose the suggestion, but neither half may reach the focused control.
+        if !down && k.dwExtraInfo == REPLAY_PICK {
+            return LRESULT(1);
+        }
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         // Once a physical keydown is consumed, swallow auto-repeat keydowns too.
         // Otherwise a held/repeating Backspace can undo the correction, then send
@@ -825,13 +830,15 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             }
             if let Some((action, swallow)) = with(|a| a.key(k)) {
                 let release = with(|a| std::mem::take(&mut a.release)) == Some(true);
-                if swallow {
+                if swallow && k.dwExtraInfo != REPLAY_PICK {
                     with(|a| { a.swallowed_keys.insert(vk.0); });
                 }
                 send(action, release);
-                if swallow {
+                if swallow || k.dwExtraInfo == REPLAY_PICK {
                     return LRESULT(1);
                 }
+            } else if k.dwExtraInfo == REPLAY_PICK {
+                return LRESULT(1);
             }
         }
     }
