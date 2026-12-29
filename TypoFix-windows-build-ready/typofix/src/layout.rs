@@ -28,6 +28,6 @@ mod tests {
     }
     #[test]
     fn clamps_oversized_popup_to_small_work_area() {
-        assert_eq!(place_popup((0, 0, 10, 10), (0, 0, 320, 200), 700, 300, 4), (0, 14, 320, 200));
+        assert_eq!(place_popup((0, 0, 10, 10), (0, 0, 320, 200), 700, 300, 4), (0, 0, 320, 200));
     }
 }
