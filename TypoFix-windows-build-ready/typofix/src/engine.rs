@@ -752,7 +752,7 @@ mod tests {
         }
         assert_eq!(
             e.on_char(' ', &d),
-            replace("buisness".chars().count(), "Business ".into())
+            replace("buisness".chars().count(), "business ".into())
         );
     }
 
