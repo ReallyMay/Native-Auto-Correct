@@ -50,7 +50,11 @@ const LB_GETCURSEL: u32 = 0x0188;
 const LB_GETTEXT: u32 = 0x0189;
 const HEIGHT: i32 = 40; // suggestion bar, before DPI scaling
 // settings key, label, lowest, highest
-const SLIDERS: [(&str, &str, i32, i32); 2] = [("box_size", "Box size", 80, 170), ("box_opacity", "Suggestion / emoji opacity", 50, 100)];
+const SLIDERS: [(&str, &str, i32, i32); 3] = [
+    ("box_size", "Box size", 80, 170),
+    ("box_opacity", "Word suggestion opacity", 50, 100),
+    ("emoji_opacity", "Emoji opacity", 50, 100),
+];
 const ID_MODIFIER: usize = 30;
 const ID_KEY: usize = 31;
 const ID_EMOJI_MODIFIER: usize = 32;
@@ -85,8 +89,8 @@ struct App {
     engine: Engine,
     dict: Dictionary,
     checks: [bool; 7],
-    sliders: [i32; 2],
-    tracks: [HWND; 2],
+    sliders: [i32; 3],
+    tracks: [HWND; 3],
     modifier: usize,
     accept_key: u16,
     combo: HWND,
@@ -519,6 +523,7 @@ impl App {
         let preview = self.engine.preview(&self.dict).map(|p| p.to_lowercase());
         let chosen = preview.and_then(|p| list.iter().position(|w| w.to_lowercase() == p));
         self.suggestions = list;
+        self.style_popup();
         unsafe { show_bar(self.popup, &self.suggestions, chosen, anchor) };
     }
 
@@ -526,14 +531,15 @@ impl App {
     fn style_popup(&self) {
         BAR_SIZE.store(self.sliders[0], Ordering::Relaxed);
         POPUP_POSITION.store(self.popup_position as i32, Ordering::Relaxed);
+        let has_emoji = self.suggestions.iter().any(|s| !s.chars().any(char::is_alphabetic));
+        let opacity = if has_emoji { self.sliders[2] } else { self.sliders[1] };
         unsafe {
-            // only a see-through box needs to be "layered"; solid keeps Windows 11 corners
             let mut style = GetWindowLongPtrW(self.popup, GWL_EXSTYLE) as u32;
-            let solid = self.sliders[1] >= 100;
+            let solid = opacity >= 100;
             style = if solid { style & !WS_EX_LAYERED.0 } else { style | WS_EX_LAYERED.0 };
             SetWindowLongPtrW(self.popup, GWL_EXSTYLE, style as isize);
             if !solid {
-                let alpha = (self.sliders[1] * 255 / 100) as u8;
+                let alpha = (opacity * 255 / 100) as u8;
                 let _ = SetLayeredWindowAttributes(self.popup, COLORREF(0), alpha, LWA_ALPHA);
             }
         }
@@ -1413,7 +1419,7 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(600), None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(640), None, None, instance, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         // rounded corners and a soft border on Windows 11; ignored on Windows 10
@@ -1433,45 +1439,45 @@ pub fn run() -> Result<()> {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
         }
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
-        let mut tracks = [HWND::default(); 2];
+        let mut tracks = [HWND::default(); 3];
         for (i, &(_, label, low, high)) in SLIDERS.iter().enumerate() {
             let y = 218 + 34 * i as i32;
             control(w!("STATIC"), label, 0, y + 4, 90, 16, 0)?;
             tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
             SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
         }
-        control(w!("STATIC"), "Pick word / emoji", 0, 292, 90, 16, 0)?;
+        control(w!("STATIC"), "Pick word / emoji", 0, 326, 90, 16, 0)?;
         // CBS_DROPDOWNLIST; a combo box's height includes its open list
-        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(288), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
+        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(322), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
         SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS {
             SendMessageW(combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
         }
-        let key_button = control(w!("BUTTON"), "", 0, 288, 130, 184, ID_KEY)?;
-        control(w!("STATIC"), "Emoji shortcut", 0, 320, 90, 16, 0)?;
-        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(316), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
+        let key_button = control(w!("BUTTON"), "", 0, 322, 130, 184, ID_KEY)?;
+        control(w!("STATIC"), "Emoji shortcut", 0, 354, 90, 16, 0)?;
+        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(350), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
         SendMessageW(emoji_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS { SendMessageW(emoji_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        let emoji_key_button = control(w!("BUTTON"), "", 0, 316, 130, 184, ID_EMOJI_KEY)?;
-        control(w!("STATIC"), "Popup position", 0, 348, 90, 16, 0)?;
-        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(344), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
+        let emoji_key_button = control(w!("BUTTON"), "", 0, 350, 130, 184, ID_EMOJI_KEY)?;
+        control(w!("STATIC"), "Popup position", 0, 382, 90, 16, 0)?;
+        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(378), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
         SendMessageW(position_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in ["Automatic", "Above caret", "Below caret"] { SendMessageW(position_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        control(w!("BUTTON"), "Download typo list", 0, 380, 140, 16, ID_DOWNLOAD)?;
-        control(w!("BUTTON"), "Open data folder", 0, 380, 140, 164, ID_FILE)?;
-        control(w!("BUTTON"), "Personal dictionary", 0, 410, 140, 16, ID_PERSONAL)?;
-        control(w!("BUTTON"), "Edit excluded apps", 0, 410, 140, 164, ID_EXCLUSIONS)?;
-        control(w!("BUTTON"), "You Suck at Typing", 0, 440, 140, 16, ID_STATS)?;
-        control(w!("BUTTON"), "Backup / Restore", 0, 440, 140, 164, ID_BACKUP)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 470, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 492, 346, 16, 0)?;
-        let status = control(w!("STATIC"), "", 0, 522, 346, 16, 0)?;
+        control(w!("BUTTON"), "Download typo list", 0, 414, 140, 16, ID_DOWNLOAD)?;
+        control(w!("BUTTON"), "Open data folder", 0, 414, 140, 164, ID_FILE)?;
+        control(w!("BUTTON"), "Personal dictionary", 0, 444, 140, 16, ID_PERSONAL)?;
+        control(w!("BUTTON"), "Edit excluded apps", 0, 444, 140, 164, ID_EXCLUSIONS)?;
+        control(w!("BUTTON"), "You Suck at Typing", 0, 474, 140, 16, ID_STATS)?;
+        control(w!("BUTTON"), "Backup / Restore", 0, 474, 140, 164, ID_BACKUP)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 504, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 526, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 556, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
             dict: load_dictionary(),
             checks: [true, true, true, true, true, true, false],
-            sliders: [100, 100],
+            sliders: [100, 100, 100],
             tracks,
             modifier: 0,
             accept_key: TAP,
