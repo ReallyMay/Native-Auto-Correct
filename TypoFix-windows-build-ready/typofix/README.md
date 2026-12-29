@@ -68,14 +68,20 @@ The downloaded typo list is from Wikipedia (CC BY-SA 4.0).
 - TypoFix now requires Windows UI Automation to identify the focused control as editable before processing keystrokes. This reduces interference with games and non-text surfaces. Custom-rendered game chat controls may not expose accessibility information and may therefore be skipped.
 - Popup placement remains bounded to the active monitor work area and uses the foreground monitor DPI; the process requests per-monitor-v2 DPI awareness.
 
-### Personal dictionary (file-based first version)
-Use **Personal dictionary** in the settings window. It opens `%APPDATA%\TypoFix\personal.txt`. Add one mapping per line using `misspelling->preferred spelling`. Entries are loaded into the correction dictionary on startup/settings reactivation. The format is deduplicated by key at runtime (later lines replace earlier mappings). This initial version is manually managed; automatic learning, in-app entry management, statistics, and backup/restore UI are not yet implemented.
+### Personal dictionary and learning
+Use **Personal dictionary** to open the in-app manager. Add or remove words, or import/export a newline-separated word list. Backspace immediately after an automatic correction rejects that correction; TypoFix records the rejected typo/replacement pair locally and stops repeating that automatic correction. The manager and backup/restore controls operate on the files in `%APPDATA%\\TypoFix`.
 
 ### Excluded applications
-Use **Edit excluded apps** to open `%APPDATA%\TypoFix\settings.ini`. Add executable names to the comma-separated `exclude=` value (for example `game.exe,anticheatlauncher.exe`). The static compatibility notice is informational: compatibility with anti-cheat/protected applications is not guaranteed.
+Use **Edit excluded apps** for the in-app executable list. Add or remove entries such as `game.exe`, or import/export a newline-separated list. Excluded executable names are stored in `excluded_apps.txt`; TypoFix also keeps the settings copy for compatibility with older installations.
+
+### Emoji suggestions and display
+Typing supported keywords such as `heart`, `love`, `fire`, `laugh`, or `rocket` can add offline emoji suggestions to the caret popup. Use the separate **Emoji shortcut** setting to choose its modifier and key; the default is Shift+Space. The suggestion/emoji opacity slider controls the popup, and **Popup position** can be Automatic, Above caret, or Below caret.
+
+### Statistics and backup
+**You Suck at Typing** opens tabs for overview counters, rejected corrections, and personal vocabulary. Statistics are stored locally. **Backup / Restore** saves or restores settings, personal vocabulary, exclusions, rejected corrections, and statistics in the TypoFix data folder.
 
 ### Privacy and limitations
 Keystrokes are observed locally by a Windows low-level keyboard hook so the application can process typing. The current network feature downloads the optional Wikipedia typo list; the application does not intentionally upload typed content. Password-field detection depends on Windows reporting the field correctly. For maximum safety, disable TypoFix or add the application to the exclusion list before using anti-cheat-protected software.
 
-### Remaining requested work
-The following larger features still require implementation and Windows-side testing: automatic learning from rejected corrections; full Personal Dictionary and statistics tabs (including export/import/backup/restore); emoji completion UI, positioning and shortcuts; separate emoji opacity; a dedicated visual exclusion manager; correction counters and the “You Suck at Typing” analytics tab; double-space-to-accept binding; and full multi-monitor/DPI layout testing across 720p–4K and nonstandard aspect ratios.
+### Remaining work and testing
+The first versions of learning, dictionary management, statistics, emoji suggestions, dedicated emoji shortcut, popup placement, double-space confirmation, and the visual exclusion manager are implemented. The display-placement logic has automated tests for 800×600 through 4K, negative-origin monitors, and above/below/automatic placement. Physical Windows testing is still needed across real multi-monitor and mixed-DPI setups, and the emoji popup still shares the suggestion popup's opacity and placement settings rather than having independent per-emoji styling.
