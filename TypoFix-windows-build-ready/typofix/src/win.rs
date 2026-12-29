@@ -486,7 +486,7 @@ impl App {
         let emoji_modifier_ok = (0..3).all(|m| pressed[m] == (m == self.emoji_modifier));
         if vk.0 == self.emoji_accept_key && (emoji_modifier_ok || replay_pick) {
             if let Some(i) = self.suggestions.iter().position(|s| !s.chars().any(char::is_alphabetic)) {
-                if let Some(action) = self.choose(i, false) {
+                if let Some(action) = self.choose(i) {
                     self.release = true;
                     return (action, true);
                 }
@@ -495,7 +495,7 @@ impl App {
         let number = if is_number(self.accept_key) { (vk.0 as usize).checked_sub('1' as usize).filter(|&n| n < 3) } else { None };
         let wanted = number.or((self.accept_key != TAP && vk.0 == self.accept_key).then_some(0));
         if let Some(n) = wanted.filter(|_| modifier_ok || replay_pick) {
-            if let Some(a) = self.choose(n, number.is_none()) {
+            if let Some(a) = self.choose(n) {
                 self.release = true;
                 return (a, true);
             }
@@ -1608,10 +1608,9 @@ pub fn run() -> Result<()> {
             position_combo,
             popup_position: 0,
             tap: None,
-            picked: false,
+            highlighted: None,
             release: false,
             in_flight: 0,
-            pending_picks: 0,
             replays: 0,
             swallowed_keys: HashSet::new(),
             since: Instant::now(),
