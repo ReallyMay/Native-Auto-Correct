@@ -5,6 +5,7 @@ use crate::profile::{self, Profile};
 use crate::emoji;
 use crate::layout;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -118,6 +119,7 @@ struct App {
     excluded_now: bool,
     in_flight: u32, // corrections sent but not yet delivered
     replays: u32,   // held-back keys not yet delivered
+    swallowed_keys: HashSet<u16>, // keydowns consumed by TypoFix; consume their matching keyups too
     since: Instant,
     profile: Profile,
 }
@@ -712,7 +714,18 @@ fn send(action: Action, release: bool) {
 }
 
 fn inject(inputs: &[INPUT]) {
-    unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+    // SendInput reports how many events it accepted. Retry only the unsent tail so
+    // a short write cannot leave a half-deleted word or a partially typed fix.
+    let mut offset = 0;
+    while offset < inputs.len() {
+        let sent = unsafe {
+            SendInput(&inputs[offset..], std::mem::size_of::<INPUT>() as i32)
+        } as usize;
+        if sent == 0 {
+            break;
+        }
+        offset += sent;
+    }
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -724,6 +737,13 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             return LRESULT(1);
         }
         let vk = VIRTUAL_KEY(k.vkCode as u16);
+        // A consumed keydown must have its matching keyup consumed as well. Passing
+        // an orphan keyup through can leave native controls in inconsistent states.
+        if !down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY
+            && with(|a| a.swallowed_keys.remove(&vk.0)).unwrap_or(false)
+        {
+            return LRESULT(1);
+        }
         if k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY {
             if is_modifier(vk) {
                 if let Some((action, swallow)) = with(|a| a.modifier_event(vk, down)) {
@@ -746,6 +766,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             }
             if let Some((action, swallow)) = with(|a| a.key(k)) {
                 let release = with(|a| std::mem::take(&mut a.release)) == Some(true);
+                if swallow {
+                    with(|a| { a.swallowed_keys.insert(vk.0); });
+                }
                 send(action, release);
                 if swallow {
                     return LRESULT(1);
@@ -1527,6 +1550,7 @@ pub fn run() -> Result<()> {
             release: false,
             in_flight: 0,
             replays: 0,
+            swallowed_keys: HashSet::new(),
             since: Instant::now(),
             profile: Profile::open(profile::data_dir()),
             exclude: Vec::new(),
