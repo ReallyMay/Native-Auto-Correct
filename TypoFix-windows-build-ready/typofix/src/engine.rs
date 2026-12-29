@@ -2,6 +2,7 @@
 use std::collections::{HashMap, HashSet};
 
 const SLANG: &str = include_str!("../slang.txt");
+const TYPING_TYPOS: &str = include_str!("../typing_typos.txt");
 
 /// Real words that may also be a contraction with the apostrophe left out.
 /// These are only offered, never applied without being asked.
@@ -73,6 +74,7 @@ impl Dictionary {
     pub fn new(typo_list: &str, word_list: &str) -> Self {
         let mut d = Dictionary::default();
         d.add_typos(BUILTIN);
+        d.add_typos(TYPING_TYPOS);
         d.add_typos(typo_list);
         let words = word_list.lines().map(str::trim).filter(|w| !w.is_empty());
         for w in words {
@@ -968,6 +970,18 @@ mod tests {
         println!("{got:?}\n{:?} per word", start.elapsed() / cases.len() as u32);
         let missed: Vec<_> = cases.iter().zip(&got).filter(|(c, g)| g.1.first().map(String::as_str) != Some(c.1)).collect();
         assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
+    fn curated_typing_typos_cover_mechanical_and_spelling_patterns() {
+        let d = full();
+        for (typed, fixed) in [
+            ("comming", "coming"), ("definately", "definitely"), ("freind", "friend"),
+            ("thsi", "this"), ("buisness", "business"), ("tommorow", "tomorrow"),
+            ("accomodate", "accommodate"), ("becuase", "because"), ("realy", "really"),
+        ] {
+            assert_eq!(d.fix(typed), Some(fixed), "{typed}");
+        }
     }
 
     #[test]
