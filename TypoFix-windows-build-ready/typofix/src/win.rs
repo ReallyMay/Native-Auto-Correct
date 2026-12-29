@@ -364,7 +364,8 @@ impl App {
             // we consume the physical keyup, including when the pick is queued.
             let swallow = (action.is_some() || queued) && (self.modifier == 2 || self.modifier == 0);
             if swallow {
-                inject(&[input(vk, 0, if self.modifier == 2 { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) } | KEYEVENTF_KEYUP, OURS)]);
+                let flags = if vk == VK_RMENU { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+                inject(&[input(vk, 0, flags | KEYEVENTF_KEYUP, OURS)]);
             }
             return (action, swallow);
         }
