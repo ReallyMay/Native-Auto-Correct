@@ -500,7 +500,17 @@ impl App {
                 return (a, true);
             }
         }
-        // whatever was suggested belongs to the text as it was before this key
+        // Space accepts the highlighted suggestion. The suggestion is applied only
+        // here (or through the configured pick shortcut / mouse click), never while browsing.
+        if vk == VK_SPACE {
+            if let Some(i) = self.highlighted {
+                if let Some(action) = self.choose(i) {
+                    self.release = true;
+                    return (action, true);
+                }
+            }
+        }
+        // Whatever was suggested belongs to the text as it was before this key.
         self.suggestions.clear();
         self.highlighted = None;
         if down(VK_LWIN) || down(VK_RWIN) || (ctrl != alt) {
@@ -927,9 +937,9 @@ unsafe fn paint_popup(hwnd: HWND, dc: HDC) {
     let s = bar;
     let dark = dark_mode();
     let (back, chip, text, faint, accent) = if dark {
-        (rgb(0x2C2C2C), rgb(0x3D3D3D), rgb(0xFFFFFF), rgb(0x9E9E9E), rgb(0x60CDFF))
+        (rgb(0x2C2C2C), rgb(0x24495E), rgb(0xFFFFFF), rgb(0x9E9E9E), rgb(0x60CDFF))
     } else {
-        (rgb(0xF9F9F9), rgb(0xEDEDED), rgb(0x1A1A1A), rgb(0x8A8A8A), rgb(0x005FB8))
+        (rgb(0xF9F9F9), rgb(0xDCEEFF), rgb(0x1A1A1A), rgb(0x8A8A8A), rgb(0x005FB8))
     };
     let mut area = RECT::default();
     let _ = GetClientRect(hwnd, &mut area);
