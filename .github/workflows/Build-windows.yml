@@ -2,6 +2,11 @@ name: Build TypoFix for Windows
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "TypoFix-windows-build-ready/typofix/**"
+      - ".github/workflows/Build-windows.yml"
 
 permissions:
   contents: read
@@ -10,34 +15,35 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Check out source package
+      - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Extract TypoFix source archive
+      - name: Verify source package
         shell: pwsh
         run: |
-          if (-not (Test-Path "TypoFix-windows-build-ready.zip")) {
-            throw "Upload TypoFix-windows-build-ready.zip to the repository root first."
+          $project = "TypoFix-windows-build-ready/typofix"
+          if (-not (Test-Path "$project/Cargo.toml")) {
+            throw "Could not find Cargo.toml in $project."
           }
-          Expand-Archive -Path "TypoFix-windows-build-ready.zip" -DestinationPath "." -Force
-          if (-not (Test-Path "typofix/Cargo.toml")) {
-            throw "The archive must contain typofix/Cargo.toml."
+          if (-not (Test-Path "$project/Cargo.lock")) {
+            throw "Could not find Cargo.lock in $project."
           }
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release executable
-        working-directory: typofix
+        working-directory: TypoFix-windows-build-ready/typofix
         run: cargo build --locked --release
 
       - name: Stage executable and dictionaries
         shell: pwsh
         run: |
+          $project = "TypoFix-windows-build-ready/typofix"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item typofix/target/release/typofix.exe dist/
-          Copy-Item typofix/dictionary.txt, typofix/words.txt, typofix/contractions.txt, typofix/slang.txt dist/
-          Copy-Item typofix/DICTIONARY-LICENSE.txt, typofix/README.md dist/
+          Copy-Item "$project/target/release/typofix.exe" dist/
+          Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt" dist/
+          Copy-Item "$project/DICTIONARY-LICENSE.txt", "$project/README.md" dist/
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
