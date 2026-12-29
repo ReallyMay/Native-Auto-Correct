@@ -55,6 +55,7 @@ const ID_MODIFIER: usize = 30;
 const ID_KEY: usize = 31;
 const ID_EMOJI_MODIFIER: usize = 32;
 const ID_EMOJI_KEY: usize = 33;
+const ID_POSITION: usize = 34;
 const CB_ADD: u32 = 0x143;
 const CB_GET: u32 = 0x147;
 const CB_SET: u32 = 0x14E;
@@ -66,6 +67,7 @@ const TB_GETPOS: u32 = WM_USER;
 const TB_SETPOS: u32 = WM_USER + 5;
 const TB_SETRANGE: u32 = WM_USER + 6;
 static BAR_SIZE: AtomicI32 = AtomicI32::new(100);
+static POPUP_POSITION: AtomicI32 = AtomicI32::new(0);
 
 const CHECKS: [(&str, &str); 7] = [
     ("enabled", "Enabled"),
@@ -95,6 +97,8 @@ struct App {
     emoji_combo: HWND,
     emoji_key_button: HWND,
     emoji_capturing: bool,
+    position_combo: HWND,
+    popup_position: usize,
     tap: Option<Instant>,
     release: bool, // the next thing sent must first let go of modifiers
     picked: bool, // a word was just picked, so the shortcut now means "next"
@@ -194,6 +198,8 @@ impl App {
                 self.emoji_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
             } else if k.trim() == "emoji_key" {
                 self.emoji_accept_key = v.trim().parse().unwrap_or(VK_SPACE.0);
+            } else if k.trim() == "popup_position" {
+                self.popup_position = v.trim().parse().unwrap_or(0).min(2);
             } else if let Some(i) = SLIDERS.iter().position(|c| c.0 == k.trim()) {
                 let value = v.trim().parse().unwrap_or(100);
                 self.sliders[i] = value.clamp(SLIDERS[i].2, SLIDERS[i].3);
@@ -217,7 +223,7 @@ impl App {
             out += &format!("{}={}\n", c.0, self.sliders[i]);
         }
         out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
-        out += &format!("emoji_mod={}\nemoji_key={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key);
+        out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
         out += &format!("exclude={}\n", self.exclude.join(","));
         let dir = data_dir();
         let _ = std::fs::write(dir.join("settings.ini"), out);
@@ -243,6 +249,7 @@ impl App {
         unsafe {
             SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
             SendMessageW(self.emoji_combo, CB_SET, WPARAM(self.emoji_modifier), LPARAM(0));
+            SendMessageW(self.position_combo, CB_SET, WPARAM(self.popup_position), LPARAM(0));
             let label = if self.capturing { "Press a key (Esc = tap)".into() } else { key_name(self.accept_key) };
             let _ = SetWindowTextW(self.key_button, &HSTRING::from(label));
             let emoji_label = if self.emoji_capturing { "Press emoji key".into() } else { key_name(self.emoji_accept_key) };
@@ -518,6 +525,7 @@ impl App {
     /// Applies the two sliders to the box.
     fn style_popup(&self) {
         BAR_SIZE.store(self.sliders[0], Ordering::Relaxed);
+        POPUP_POSITION.store(self.popup_position as i32, Ordering::Relaxed);
         unsafe {
             // only a see-through box needs to be "layered"; solid keeps Windows 11 corners
             let mut style = GetWindowLongPtrW(self.popup, GWL_EXSTYLE) as u32;
@@ -555,10 +563,10 @@ unsafe fn show_bar(popup: HWND, words: &[String], chosen: Option<usize>, r: RECT
     let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = GetMonitorInfoW(mon, &mut mi);
-    let (x, y, width, height) = layout::place_popup(
+    let (x, y, width, height) = layout::place_popup_at(
         (r.left, r.top, r.right, r.bottom),
         (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom),
-        width, height, scale(4),
+        width, height, scale(4), POPUP_POSITION.load(Ordering::Relaxed) as u8,
     );
     let _ = SetWindowPos(popup, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     let _ = InvalidateRect(popup, None, true);
@@ -1239,6 +1247,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         let _ = SetFocus(a.window);
                     });
                 }
+                ID_POSITION if (wp.0 >> 16) == 1 => {
+                    let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
+                    with(|a| { a.load_settings(); a.popup_position = choice.min(2); a.apply(); a.save_settings(); });
+                }
                 1..=7 if lp.0 != 0 => {
                     let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
                     with(|a| {
@@ -1401,7 +1413,7 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(570), None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(600), None, None, instance, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         // rounded corners and a soft border on Windows 11; ignored on Windows 10
@@ -1441,15 +1453,19 @@ pub fn run() -> Result<()> {
         SendMessageW(emoji_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS { SendMessageW(emoji_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
         let emoji_key_button = control(w!("BUTTON"), "", 0, 316, 130, 184, ID_EMOJI_KEY)?;
-        control(w!("BUTTON"), "Download typo list", 0, 352, 140, 16, ID_DOWNLOAD)?;
-        control(w!("BUTTON"), "Open data folder", 0, 352, 140, 164, ID_FILE)?;
-        control(w!("BUTTON"), "Personal dictionary", 0, 382, 140, 16, ID_PERSONAL)?;
-        control(w!("BUTTON"), "Edit excluded apps", 0, 382, 140, 164, ID_EXCLUSIONS)?;
-        control(w!("BUTTON"), "You Suck at Typing", 0, 412, 140, 16, ID_STATS)?;
-        control(w!("BUTTON"), "Backup / Restore", 0, 412, 140, 164, ID_BACKUP)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 442, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 464, 346, 16, 0)?;
-        let status = control(w!("STATIC"), "", 0, 494, 346, 16, 0)?;
+        control(w!("STATIC"), "Popup position", 0, 348, 90, 16, 0)?;
+        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(344), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
+        SendMessageW(position_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        for name in ["Automatic", "Above caret", "Below caret"] { SendMessageW(position_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
+        control(w!("BUTTON"), "Download typo list", 0, 380, 140, 16, ID_DOWNLOAD)?;
+        control(w!("BUTTON"), "Open data folder", 0, 380, 140, 164, ID_FILE)?;
+        control(w!("BUTTON"), "Personal dictionary", 0, 410, 140, 16, ID_PERSONAL)?;
+        control(w!("BUTTON"), "Edit excluded apps", 0, 410, 140, 164, ID_EXCLUSIONS)?;
+        control(w!("BUTTON"), "You Suck at Typing", 0, 440, 140, 16, ID_STATS)?;
+        control(w!("BUTTON"), "Backup / Restore", 0, 440, 140, 164, ID_BACKUP)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 470, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 492, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 522, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
@@ -1467,6 +1483,8 @@ pub fn run() -> Result<()> {
             emoji_combo,
             emoji_key_button,
             emoji_capturing: false,
+            position_combo,
+            popup_position: 0,
             tap: None,
             picked: false,
             release: false,
