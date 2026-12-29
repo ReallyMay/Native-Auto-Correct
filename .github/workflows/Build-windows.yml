@@ -1,0 +1,38 @@
+name: Build TypoFix for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release executable
+        run: cargo build --locked --release
+
+      - name: Stage executable and dictionaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/typofix.exe dist/
+          Copy-Item dictionary.txt, words.txt, contractions.txt, slang.txt dist/
+          Copy-Item DICTIONARY-LICENSE.txt, README.md dist/
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: TypoFix-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
