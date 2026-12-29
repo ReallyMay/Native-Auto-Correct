@@ -219,9 +219,9 @@ impl App {
                 self.emoji_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
             } else if k.trim() == "emoji_key" {
                 self.emoji_accept_key = v.trim().parse().unwrap_or(VK_SPACE.0);
-            } else if k.trim() == "accept_mod" {
+            } else if k.trim() == "suggest_accept_mod" {
                 self.accept_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(NO_MODIFIER);
-            } else if k.trim() == "accept_key" {
+            } else if k.trim() == "suggest_accept_key" {
                 self.accept_accept_key = v.trim().parse().unwrap_or(VK_SPACE.0);
             } else if k.trim() == "popup_position" {
                 self.popup_position = v.trim().parse().unwrap_or(0).min(2);
@@ -267,7 +267,7 @@ impl App {
         }
         out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
         out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
-        out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
+        out += &format!("suggest_accept_mod={}\nsuggest_accept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
         out += &format!("exclude={}\n", self.exclude.join(","));
         let dir = data_dir();
         let _ = std::fs::write(dir.join("settings.ini"), out);
@@ -1615,7 +1615,7 @@ pub fn run() -> Result<()> {
             tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
             SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
         }
-        control(w!("STATIC"), "Suggestion browse", 0, 376, 90, 16, 0)?;
+        control(w!("STATIC"), "Suggestion shortcut", 0, 376, 90, 16, 0)?;
         // CBS_DROPDOWNLIST; a combo box's height includes its open list
         let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(372), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
         SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
