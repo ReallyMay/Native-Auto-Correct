@@ -128,6 +128,26 @@ struct ManagerUi {
 
 thread_local!(static MANAGER: RefCell<Option<ManagerUi>> = const { RefCell::new(None) });
 
+struct StatsUi { window: HWND, tab: HWND, content: HWND }
+thread_local!(static STATS_UI: RefCell<Option<StatsUi>> = const { RefCell::new(None) });
+
+#[repr(C)]
+struct NativeTabItem {
+    mask: u32,
+    state: u32,
+    state_mask: u32,
+    text: PWSTR,
+    text_max: i32,
+    image: i32,
+    param: LPARAM,
+}
+
+#[repr(C)]
+struct NativeNotifyHeader { hwnd_from: HWND, id_from: usize, code: i32 }
+const TCM_INSERTITEMW: u32 = 0x133E;
+const TCM_GETCURSEL: u32 = 0x130B;
+const TCN_SELCHANGE: i32 = -551;
+
 /// Returns `None` if the app is not ready or already borrowed (re-entrant message).
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
@@ -809,6 +829,96 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 }
 
 
+
+fn stats_text(tab: usize) -> String {
+    with(|a| {
+        let s = a.profile.stats;
+        match tab {
+            1 => {
+                if a.profile.rejected_pairs.is_empty() { "No rejected corrections recorded yet.".to_string() }
+                else { a.profile.rejected_pairs.iter().map(|(a,b)| format!("{a}  →  {b}")).collect::<Vec<_>>().join("\\r\\n") }
+            }
+            2 => {
+                if a.profile.personal_words.is_empty() { "Your personal dictionary is empty.".to_string() }
+                else { a.profile.personal_words.iter().cloned().collect::<Vec<_>>().join("\\r\\n") }
+            }
+            _ => format!(
+                "Corrections applied: {}\\r\\n\\r\\nCorrections rejected: {}\\r\\n\\r\\nSuggestions accepted: {}\\r\\n\\r\\nEmoji selected: {}\\r\\n\\r\\nYour typing data stays on this PC.",
+                s.corrections, s.rejected, s.accepted, s.emoji_picks
+            ),
+        }
+    }).unwrap_or_default()
+}
+
+fn refresh_stats() {
+    let (tab, content) = STATS_UI.with(|s| s.borrow().as_ref().map(|ui| (ui.tab, ui.content))).unwrap_or((HWND::default(), HWND::default()));
+    if tab.0.is_null() || content.0.is_null() { return; }
+    let index = unsafe { SendMessageW(tab, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0) as usize };
+    unsafe { let _ = SetWindowTextW(content, &HSTRING::from(stats_text(index))); }
+}
+
+fn open_stats(owner: HWND) {
+    unsafe {
+        if let Some(old) = STATS_UI.with(|s| s.borrow().as_ref().map(|ui| ui.window)) {
+            let _ = DestroyWindow(old);
+        }
+        let instance: HINSTANCE = match GetModuleHandleW(None) { Ok(h) => h.into(), Err(_) => return };
+        let window = match CreateWindowExW(
+            WS_EX_DLGMODALFRAME, w!("TypoFixStats"), w!("You Suck at Typing — Statistics"),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            CW_USEDEFAULT, CW_USEDEFAULT, 600, 430, owner, None, instance, None
+        ) { Ok(h) => h, Err(_) => return };
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let tab = CreateWindowExW(
+            Default::default(), w!("SysTabControl32"), w!(""),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0),
+            12, 12, 560, 34, window, HMENU(301usize as *mut _), instance, None
+        ).unwrap_or_default();
+        let content = CreateWindowExW(
+            WS_EX_CLIENTEDGE, w!("EDIT"), w!(""),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0004 | 0x0040 | 0x0800 | 0x00200000),
+            12, 54, 560, 320, window, HMENU(302usize as *mut _), instance, None
+        ).unwrap_or_default();
+        for (index, label) in ["Overview", "Rejected corrections", "Personal dictionary"].iter().enumerate() {
+            let mut text: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut item = NativeTabItem {
+                mask: 1, state: 0, state_mask: 0, text: PWSTR(text.as_mut_ptr()),
+                text_max: text.len() as i32, image: -1, param: LPARAM(0)
+            };
+            let _ = SendMessageW(tab, TCM_INSERTITEMW, WPARAM(index), LPARAM((&mut item as *mut NativeTabItem) as isize));
+        }
+        for h in [tab, content] {
+            SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        }
+        STATS_UI.with(|s| *s.borrow_mut() = Some(StatsUi { window, tab, content }));
+        refresh_stats();
+        let _ = ShowWindow(window, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(window);
+    }
+}
+
+unsafe extern "system" fn stats_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_NOTIFY => {
+            let header = &*(lp.0 as *const NativeNotifyHeader);
+            if header.code == TCN_SELCHANGE {
+                refresh_stats();
+                return LRESULT(0);
+            }
+        }
+        WM_CLOSE => { let _ = DestroyWindow(hwnd); return LRESULT(0); }
+        WM_DESTROY => {
+            STATS_UI.with(|s| {
+                let matches = { s.borrow().as_ref().is_some_and(|ui| ui.window == hwnd) };
+                if matches { *s.borrow_mut() = None; }
+            });
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
 fn manager_text(hwnd: HWND) -> String {
     let mut buffer = [0u16; 1024];
     let n = unsafe { GetWindowTextW(hwnd, &mut buffer) };
@@ -1105,13 +1215,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     with(|a| a.save_settings());
                     open_manager(hwnd, ManagerKind::ExcludedApps);
                 }
-                ID_STATS => {
-                    with(|a| {
-                        let s = a.profile.stats;
-                        let body = format!("Corrections made: {}\nCorrections rejected: {}\nSuggestions accepted: {}\nEmoji selected: {}\n\nAll statistics stay on this PC.", s.corrections, s.rejected, s.accepted, s.emoji_picks);
-                        let _ = MessageBoxW(hwnd, &HSTRING::from(body), w!("You Suck at Typing — statistics"), MB_OK | MB_ICONINFORMATION);
-                    });
-                }
+                ID_STATS => open_stats(hwnd),
                 ID_BACKUP => {
                     let backup = data_dir().join("Backup");
                     let choice = MessageBoxW(hwnd, w!("Yes = restore the saved backup. No = create/update the backup. Cancel = do nothing."), w!("TypoFix backup / restore"), MB_YESNOCANCEL | MB_ICONQUESTION);
@@ -1233,6 +1337,7 @@ pub fn run() -> Result<()> {
             (w!("TypoFixMain"), main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, COLOR_BTNFACE),
             (w!("TypoFixPopup"), popup_proc, COLOR_WINDOW),
             (w!("TypoFixManager"), manager_proc, COLOR_BTNFACE),
+            (w!("TypoFixStats"), stats_proc, COLOR_BTNFACE),
         ] {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc_),
@@ -1264,7 +1369,7 @@ pub fn run() -> Result<()> {
         for (i, (_, label)) in CHECKS.iter().enumerate() {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
         }
-        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES });
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
         let mut tracks = [HWND::default(); 2];
         for (i, &(_, label, low, high)) in SLIDERS.iter().enumerate() {
             let y = 218 + 34 * i as i32;
