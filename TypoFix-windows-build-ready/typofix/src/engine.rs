@@ -735,7 +735,9 @@ mod tests {
     }
 
     fn run(keys: &str) -> String {
-        typing(&mut Engine::default(), keys)
+        let mut engine = Engine::default();
+        engine.opts.fallback = true; // legacy assertions below exercise the optional fallback path
+        typing(&mut engine, keys)
     }
 
     #[test]
