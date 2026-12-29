@@ -152,6 +152,20 @@ impl Dictionary {
 
     pub fn suggest(&self, word: &str) -> Vec<String> {
         let lower = word.to_lowercase();
+        if lower.chars().count() < 2 || self.blocked.contains(&lower) {
+            return Vec::new();
+        }
+        self.suggest_inner(word)
+    }
+
+    /// Suggestions remain available in the UI after a user rejects auto-correction,
+    /// even though the rejected word stays blocked from automatic replacement.
+    fn suggest_after_rejection(&self, word: &str) -> Vec<String> {
+        self.suggest_inner(word)
+    }
+
+    fn suggest_inner(&self, word: &str) -> Vec<String> {
+        let lower = word.to_lowercase();
         if lower.chars().count() < 2 {
             return Vec::new();
         }
@@ -461,7 +475,10 @@ impl Engine {
     pub fn suggestions(&self, dict: &Dictionary) -> Vec<String> {
         match self.lingering() {
             Some(last) if !self.blind => variant(last).map(|v| match_case(last, v)).into_iter().collect(),
-            _ => dict.suggest(self.rejected_word.as_deref().unwrap_or_else(|| self.current_word())),
+            _ => match self.rejected_word.as_deref() {
+                Some(word) => dict.suggest_after_rejection(word),
+                None => dict.suggest(self.current_word()),
+            },
         }
     }
 
@@ -774,6 +791,7 @@ mod tests {
     fn personal_words_and_rejected_fixes_change_suggestions() {
         let d = dict().with_profile(vec!["TypoFix".to_string()], vec!["teh->the".to_string()]);
         assert!(d.suggest("teh").is_empty());
+        assert_eq!(d.suggest_after_rejection("teh"), ["the"]);
         assert!(d.fix("teh").is_none());
         assert!(d.suggest("TypoFix").is_empty());
     }
@@ -781,7 +799,7 @@ mod tests {
     #[test]
     fn rejected_word_keeps_alternatives_visible() {
         let mut e = Engine::default();
-        let d = dict().with_profile(Vec::<String>::new(), vec!["teh->the".to_string()]);
+        let d = dict();
         for c in "teh ".chars() { e.on_char(c, &d); }
         assert!(matches!(e.on_backspace(), Action::Replace { .. }));
         assert_eq!(e.suggestions(&d), ["the"]);
