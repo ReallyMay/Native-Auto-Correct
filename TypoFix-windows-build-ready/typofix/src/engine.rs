@@ -143,7 +143,7 @@ impl Dictionary {
     /// Only unambiguous entries are replaced automatically.
     fn fix(&self, word: &str) -> Option<&str> {
         let lower = word.to_lowercase();
-        if self.blocked.contains(&lower) { return None; }
+        if self.blocked.contains(&lower) || self.known.contains(&lower) { return None; }
         match self.typos.get(&lower)?.as_slice() {
             [only] => Some(only),
             _ => None,
@@ -754,6 +754,7 @@ mod tests {
     fn personal_words_and_rejected_fixes_change_suggestions() {
         let d = dict().with_profile(vec!["TypoFix".to_string()], vec!["teh->the".to_string()]);
         assert!(d.suggest("teh").is_empty());
+        assert!(d.fix("teh").is_none());
         assert!(d.suggest("TypoFix").is_empty());
     }
 
