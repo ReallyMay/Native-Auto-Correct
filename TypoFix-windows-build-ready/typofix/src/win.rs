@@ -973,6 +973,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if (wp.0 & 0xFFFF) != 0 {
                 with(|a| {
                     a.load_settings();
+                    a.profile = Profile::open(profile::data_dir());
                     a.dict = load_dictionary();
                     let _ = SetWindowTextW(a.status, &HSTRING::from(status_text(&a.dict)));
                 });
