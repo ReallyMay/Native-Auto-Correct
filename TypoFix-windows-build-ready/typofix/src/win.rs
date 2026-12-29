@@ -89,6 +89,11 @@ const CHECKS: [(&str, &str); 9] = [
 
 const DEFAULT_EXCLUDE: &str = "windowsterminal.exe,cmd.exe,powershell.exe,pwsh.exe,conhost.exe,code.exe,devenv.exe,keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe,mstsc.exe";
 
+// Popular PC games with third-party or publisher anti-cheat. These are executable
+// names (not process-wide anti-cheat services), so TypoFix stops hooking input only
+// while one of these game windows is foreground. Seeded once to preserve user edits.
+const DEFAULT_GAME_EXCLUDE: &str = "FortniteClient-Win64-Shipping.exe,VALORANT-Win64-Shipping.exe,League of Legends.exe,LeagueClient.exe,cs2.exe,r5apex.exe,cod.exe,TslGame.exe,RainbowSix.exe,EscapeFromTarkov.exe,Destiny2.exe,Overwatch.exe,RocketLeague.exe,RustClient.exe,DayZ_x64.exe,arma3_x64.exe,GTA5.exe,GTA5_Enhanced.exe,WarThunder.exe,DeadByDaylight-Win64-Shipping.exe,Helldivers2.exe,Discovery.exe,DeltaForceClient-Win64-Shipping.exe,MarvelRivals.exe,RobloxPlayerBeta.exe,Warframe.x64.exe,Wow.exe,Diablo IV.exe,Deadlock.exe,SCUM.exe,SquadGame.exe,HuntGame.exe,Insurgency.exe,HellLetLoose.exe,Unturned.exe,ARK.exe,TheFirstDescendant.exe,Paladins.exe,Smite.exe,ForHonor.exe,TheDivision2.exe,eldenring.exe,eldenring.exe";
+
 struct App {
     engine: Engine,
     dict: Dictionary,
@@ -216,7 +221,24 @@ impl App {
         }
         let exclusion_path = data_dir().join("excluded_apps.txt");
         if exclusion_path.exists() {
-            exclude = std::fs::read_to_string(exclusion_path).unwrap_or(exclude);
+            exclude = std::fs::read_to_string(&exclusion_path).unwrap_or(exclude);
+        }
+        // One-time migration: add the curated game safeguards to existing installs
+        // without overwriting custom exclusions. The marker also means users can
+        // subsequently remove any default entry from the Excluded Apps manager.
+        let seed_marker = data_dir().join("game_exclusions_seeded_v1");
+        if !seed_marker.exists() {
+            let mut names = exclude.lines().flat_map(|line| line.split(','))
+                .map(|s| s.trim().trim_matches('"').to_lowercase())
+                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                .collect::<Vec<_>>();
+            for name in DEFAULT_GAME_EXCLUDE.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let name = name.to_lowercase();
+                if !names.contains(&name) { names.push(name); }
+            }
+            exclude = names.join("\\n");
+            let _ = std::fs::write(&exclusion_path, format!("# One executable name per line. Remove entries in TypoFix settings if desired.\\n{}\\n", exclude));
+            let _ = std::fs::write(seed_marker, "1");
         }
         self.exclude = exclude.lines().flat_map(|line| line.split(',')).map(|s| s.trim().trim_matches('"').to_lowercase()).filter(|s| !s.is_empty() && !s.starts_with('#')).collect();
         self.last_fg = HWND::default();
