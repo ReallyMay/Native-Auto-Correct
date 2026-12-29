@@ -1,0 +1,1104 @@
+//! Windows glue: keyboard and mouse hooks, settings window, tray icon, suggestion box.
+use crate::engine::{Action, Dictionary, Engine};
+use crate::focus;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::time::{Duration, Instant};
+use windows::core::{w, Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Registry::*;
+use windows::Win32::Networking::WinHttp::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const OURS: usize = 0x5459_5046; // marks keystrokes we generate ourselves
+const REPLAY: usize = OURS + 1; // a key we held back and are typing again
+const DONE: usize = OURS + 2; // marks the end of a correction
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_REFRESH: u32 = WM_APP + 2;
+const WM_DOWNLOADED: u32 = WM_APP + 3;
+const ID_DOWNLOAD: usize = 100;
+const ID_FILE: usize = 101;
+const ID_SHOW: usize = 102;
+const ID_QUIT: usize = 103;
+const ID_PERSONAL: usize = 104;
+const ID_EXCLUSIONS: usize = 105;
+const HEIGHT: i32 = 40; // suggestion bar, before DPI scaling
+// settings key, label, lowest, highest
+const SLIDERS: [(&str, &str, i32, i32); 2] = [("box_size", "Box size", 80, 170), ("box_opacity", "Box opacity", 50, 100)];
+const ID_MODIFIER: usize = 30;
+const ID_KEY: usize = 31;
+const CB_ADD: u32 = 0x143;
+const CB_GET: u32 = 0x147;
+const CB_SET: u32 = 0x14E;
+const MODIFIERS: [&str; 4] = ["Shift", "Ctrl", "Alt", "None"];
+const NO_MODIFIER: usize = 3;
+const TAP: u16 = 0; // "key" meaning: just tap the modifier
+static NUMBERED: AtomicBool = AtomicBool::new(false);
+const TB_GETPOS: u32 = WM_USER;
+const TB_SETPOS: u32 = WM_USER + 5;
+const TB_SETRANGE: u32 = WM_USER + 6;
+static BAR_SIZE: AtomicI32 = AtomicI32::new(100);
+
+const CHECKS: [(&str, &str); 7] = [
+    ("enabled", "Enabled"),
+    ("autocorrect", "Replace misspelled words"),
+    ("suggestions", "Show suggestions"),
+    ("punctuation", "Auto punctuation (double space = period)"),
+    ("capitalization", "Auto capitalization"),
+    ("period_on_send", "Add a period when I send a message"),
+    ("fallback", "Use the top suggestion for unknown words"),
+];
+
+const DEFAULT_EXCLUDE: &str = "windowsterminal.exe,cmd.exe,powershell.exe,pwsh.exe,conhost.exe,code.exe,devenv.exe,keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe,mstsc.exe";
+
+struct App {
+    engine: Engine,
+    dict: Dictionary,
+    checks: [bool; 7],
+    sliders: [i32; 2],
+    tracks: [HWND; 2],
+    modifier: usize,
+    accept_key: u16,
+    combo: HWND,
+    key_button: HWND,
+    capturing: bool, // waiting for the user to press their new key
+    tap: Option<Instant>,
+    release: bool, // the next thing sent must first let go of modifiers
+    picked: bool, // a word was just picked, so the shortcut now means "next"
+    exclude: Vec<String>,
+    window: HWND,
+    popup: HWND,
+    status: HWND,
+    boxes: [HWND; 7],
+    suggestions: Vec<String>,
+    last_fg: HWND,
+    excluded_now: bool,
+    in_flight: u32, // corrections sent but not yet delivered
+    replays: u32,   // held-back keys not yet delivered
+    since: Instant,
+}
+
+// Kept apart from `App` so painting never depends on it being free.
+#[derive(Default)]
+struct Shown {
+    words: Vec<String>,
+    edges: Vec<(i32, i32)>,  // left and right of each word's cell
+    chosen: Option<usize>,   // the one that space will apply
+}
+thread_local!(static SHOWN: RefCell<Shown> = RefCell::new(Shown::default()));
+thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+/// Returns `None` if the app is not ready or already borrowed (re-entrant message).
+fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+    let dir = base.join("TypoFix");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn load_dictionary() -> Dictionary {
+    let typos = std::fs::read_to_string(data_dir().join("typos.txt")).unwrap_or_default();
+    let personal = std::fs::read_to_string(data_dir().join("personal.txt")).unwrap_or_default();
+    Dictionary::new(&format!("{typos}\n{personal}"), include_str!("../words.txt"))
+        .with_language(include_str!("../contractions.txt"), include_str!("../dictionary.txt"))
+}
+
+impl App {
+    fn load_settings(&mut self) {
+        let text = std::fs::read_to_string(data_dir().join("settings.ini")).unwrap_or_default();
+        let mut exclude = DEFAULT_EXCLUDE.to_string();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            if k.trim() == "exclude" {
+                exclude = v.to_string();
+            } else if let Some(i) = CHECKS.iter().position(|c| c.0 == k.trim()) {
+                self.checks[i] = v.trim() == "1";
+            } else if k.trim() == "accept_mod" {
+                self.modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
+            } else if k.trim() == "accept_key" {
+                self.accept_key = v.trim().parse().unwrap_or(TAP);
+            } else if let Some(i) = SLIDERS.iter().position(|c| c.0 == k.trim()) {
+                let value = v.trim().parse().unwrap_or(100);
+                self.sliders[i] = value.clamp(SLIDERS[i].2, SLIDERS[i].3);
+            }
+        }
+        self.exclude = exclude.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        self.last_fg = HWND::default();
+        self.apply();
+    }
+
+    fn save_settings(&self) {
+        let mut out = String::new();
+        for (i, c) in CHECKS.iter().enumerate() {
+            out += &format!("{}={}\n", c.0, u8::from(self.checks[i]));
+        }
+        for (i, c) in SLIDERS.iter().enumerate() {
+            out += &format!("{}={}\n", c.0, self.sliders[i]);
+        }
+        out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
+        out += &format!("exclude={}\n", self.exclude.join(","));
+        let _ = std::fs::write(data_dir().join("settings.ini"), out);
+    }
+
+    fn apply(&mut self) {
+        let o = &mut self.engine.opts;
+        [o.autocorrect, o.punctuation, o.capitalization, o.period_on_enter, o.fallback] =
+            [self.checks[1], self.checks[3], self.checks[4], self.checks[5], self.checks[6]];
+        for (i, b) in self.boxes.iter().enumerate() {
+            unsafe { SendMessageW(*b, BM_SETCHECK, WPARAM(usize::from(self.checks[i])), LPARAM(0)) };
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
+            unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
+        }
+        self.style_popup();
+        // a bare key needs to be something; Tab is the usual choice
+        if self.modifier == NO_MODIFIER && self.accept_key == TAP {
+            self.accept_key = VK_TAB.0;
+        }
+        NUMBERED.store(is_number(self.accept_key), Ordering::Relaxed);
+        unsafe {
+            SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
+            let label = if self.capturing { "Press a key (Esc = tap)".into() } else { key_name(self.accept_key) };
+            let _ = SetWindowTextW(self.key_button, &HSTRING::from(label));
+        }
+    }
+
+    fn lose_track(&mut self) {
+        self.engine.reset();
+        self.hide_popup();
+        focus::invalidate();
+    }
+
+    fn hide_popup(&mut self) {
+        self.suggestions.clear();
+        self.picked = false;
+        unsafe {
+            let _ = ShowWindow(self.popup, SW_HIDE);
+        }
+    }
+
+    /// Applies suggestion `i`, or the following one if `again`.
+    fn choose(&mut self, i: usize, again: bool) -> Option<Action> {
+        let anchor = focus::safe_anchor()?;
+        if self.suggestions.is_empty() || unsafe { GetForegroundWindow() } != self.last_fg {
+            return None;
+        }
+        self.engine.hold = false;
+        let (action, at) = if self.picked {
+            // step on, or jump to the word that was clicked
+            self.engine.pick_next((!again).then_some(i))?
+        } else {
+            (self.engine.pick(&self.suggestions, i), i)
+        };
+        if action == Action::Pass {
+            return None;
+        }
+        if is_number(self.accept_key) {
+            self.hide_popup();
+        } else {
+            // stay open so another press can move on
+            self.picked = true;
+            unsafe { show_bar(self.popup, &self.suggestions, Some(at), anchor) };
+        }
+        Some(action)
+    }
+
+    /// Watches for the modifier being tapped on its own. Returns true to swallow the release.
+    fn modifier_event(&mut self, vk: VIRTUAL_KEY, down: bool) -> (Option<Action>, bool) {
+        let mine = match self.modifier {
+            0 => [VK_LSHIFT, VK_RSHIFT].contains(&vk),
+            1 => [VK_LCONTROL, VK_RCONTROL].contains(&vk),
+            2 => [VK_LMENU, VK_RMENU].contains(&vk),
+            _ => false,
+        };
+        if !mine || self.accept_key != TAP {
+            self.tap = None;
+        } else if down {
+            // key repeat must not restart the clock
+            let others = held().iter().enumerate().any(|(i, &h)| h && i != self.modifier);
+            if self.tap.is_none() && !others {
+                self.tap = Some(Instant::now());
+            }
+        } else if self.tap.take().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
+            let action = self.choose(0, true);
+            let swallow = action.is_some() && self.modifier == 2; // a lone Alt opens menus
+            return (action, swallow);
+        }
+        (None, false)
+    }
+
+    /// Records the next key as the new shortcut.
+    fn capture(&mut self, vk: VIRTUAL_KEY) {
+        self.capturing = false;
+        self.accept_key = if vk == VK_ESCAPE {
+            TAP
+        } else if is_number(vk.0) {
+            '1' as u16
+        } else {
+            vk.0
+        };
+        self.apply();
+        self.save_settings();
+        let shifted_number = self.modifier == 0 && is_number(self.accept_key);
+        let note = if shifted_number { "Note: Shift+1 will no longer type ! while words show." } else { "Shortcut saved." };
+        unsafe {
+            let _ = SetWindowTextW(self.status, &HSTRING::from(note));
+        }
+    }
+
+    /// Notices window switches and excluded programs.
+    fn check_foreground(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != self.last_fg {
+            self.last_fg = fg;
+            self.lose_track();
+            let name = process_name(fg);
+            self.excluded_now = fg == self.window || name.is_empty() || self.exclude.contains(&name);
+        }
+    }
+
+    /// A key pressed while a correction is still arriving would land in the middle
+    /// of it, so hold it back and queue it again behind the correction.
+    fn defer(&mut self, k: &KBDLLHOOKSTRUCT) -> Option<Vec<INPUT>> {
+        if self.since.elapsed() > Duration::from_millis(500) {
+            (self.in_flight, self.replays) = (0, 0); // Windows dropped something
+        }
+        let replayed = k.dwExtraInfo == REPLAY;
+        if replayed {
+            self.replays = self.replays.saturating_sub(1);
+            // A queued key is already being replayed after the replacement. Never
+            // enqueue it a second time: doing so can create duplicate characters.
+            return None;
+        }
+        let vk = VIRTUAL_KEY(k.vkCode as u16);
+        if is_modifier(vk) || (self.in_flight == 0 && self.replays == 0) {
+            return None;
+        }
+        self.replays += 1;
+        let down = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
+        // keep the character as typed, even if Shift is released before it is replayed
+        let typed = if down(VK_CONTROL) != down(VK_MENU) { None } else { translate(k) };
+        let (vk, scan, flags) = match typed {
+            Some(c) => (VIRTUAL_KEY(0), c as u16, KEYEVENTF_UNICODE),
+            None if k.flags.contains(LLKHF_EXTENDED) => (vk, k.scanCode as u16, KEYEVENTF_EXTENDEDKEY),
+            None => (vk, k.scanCode as u16, KEYBD_EVENT_FLAGS(0)),
+        };
+        Some(vec![input(vk, scan, flags, REPLAY), input(vk, scan, flags | KEYEVENTF_KEYUP, REPLAY)])
+    }
+
+    /// Returns what to type, and whether to swallow the key.
+    fn key(&mut self, k: &KBDLLHOOKSTRUCT) -> (Action, bool) {
+        const PASS: (Action, bool) = (Action::Pass, false);
+        let vk = VIRTUAL_KEY(k.vkCode as u16);
+        if self.capturing && !is_modifier(vk) {
+            if unsafe { GetForegroundWindow() } == self.window {
+                self.capture(vk);
+                return (Action::Pass, true);
+            }
+            self.capturing = false;
+            self.apply();
+        }
+        if !self.checks[0]
+            || is_modifier(vk)
+        {
+            return PASS;
+        }
+        self.check_foreground();
+        if self.excluded_now {
+            return PASS;
+        }
+        if focus::is_password() {
+            self.engine.reset();
+            self.hide_popup();
+            // Tab or Enter leaves the password box
+            if vk == VK_TAB || vk == VK_RETURN {
+                focus::invalidate();
+            }
+            return PASS;
+        }
+        // Avoid touching games, video players, terminals and other surfaces unless
+        // Windows positively identifies the focused control as editable text.
+        if !focus::is_editable() {
+            self.engine.reset();
+            self.hide_popup();
+            return PASS;
+        }
+        let ready = focus::safe_anchor().is_some();
+        let down = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
+        let (ctrl, alt) = (down(VK_CONTROL), down(VK_MENU));
+        // the user's shortcut for picking a suggestion
+        let pressed = held();
+        let modifier_ok = (0..3).all(|m| pressed[m] == (m == self.modifier));
+        let number = if is_number(self.accept_key) { (vk.0 as usize).checked_sub('1' as usize).filter(|&n| n < 3) } else { None };
+        let wanted = number.or((self.accept_key != TAP && vk.0 == self.accept_key).then_some(0));
+        if let Some(n) = wanted.filter(|_| modifier_ok) {
+            if let Some(a) = self.choose(n, number.is_none()) {
+                self.release = true;
+                return (a, true);
+            }
+        }
+        // whatever was suggested belongs to the text as it was before this key
+        self.suggestions.clear();
+        self.picked = false;
+        if down(VK_LWIN) || down(VK_RWIN) || (ctrl != alt) {
+            self.lose_track(); // shortcuts move or edit text
+            return PASS;
+        }
+        self.engine.hold = !ready;
+        if let Some(context) = focus::context() {
+            self.engine.context(context);
+        }
+        let action = match vk {
+            VK_BACK => self.engine.on_backspace(),
+            VK_RETURN => {
+                let a = self.engine.on_enter(&self.dict, down(VK_SHIFT));
+                self.hide_popup();
+                focus::invalidate(); // sending may move focus
+                a
+            }
+            VK_ESCAPE => {
+                self.hide_popup();
+                return PASS;
+            }
+            _ => match translate(k) {
+                Some(c) => self.engine.on_char(c, &self.dict),
+                None => {
+                    self.lose_track(); // arrows, Tab, Delete, dead keys, ...
+                    return PASS;
+                }
+            },
+        };
+        unsafe {
+            let _ = PostMessageW(self.window, WM_REFRESH, WPARAM(0), LPARAM(0));
+        }
+        let swallow = action != Action::Pass;
+        (action, swallow)
+    }
+
+    fn refresh_popup(&mut self) {
+        let list = if self.checks[0] && self.checks[2] { self.engine.suggestions(&self.dict) } else { Vec::new() };
+        let (Some(anchor), false) = (focus::safe_anchor(), list.is_empty()) else {
+            self.hide_popup();
+            return;
+        };
+        let preview = self.engine.preview(&self.dict).map(|p| p.to_lowercase());
+        let chosen = preview.and_then(|p| list.iter().position(|w| w.to_lowercase() == p));
+        self.suggestions = list;
+        unsafe { show_bar(self.popup, &self.suggestions, chosen, anchor) };
+    }
+
+    /// Applies the two sliders to the box.
+    fn style_popup(&self) {
+        BAR_SIZE.store(self.sliders[0], Ordering::Relaxed);
+        unsafe {
+            // only a see-through box needs to be "layered"; solid keeps Windows 11 corners
+            let mut style = GetWindowLongPtrW(self.popup, GWL_EXSTYLE) as u32;
+            let solid = self.sliders[1] >= 100;
+            style = if solid { style & !WS_EX_LAYERED.0 } else { style | WS_EX_LAYERED.0 };
+            SetWindowLongPtrW(self.popup, GWL_EXSTYLE, style as isize);
+            if !solid {
+                let alpha = (self.sliders[1] * 255 / 100) as u8;
+                let _ = SetLayeredWindowAttributes(self.popup, COLORREF(0), alpha, LWA_ALPHA);
+            }
+        }
+    }
+}
+
+/// Sizes the box to its words and puts it above `r`, or below if there is no room.
+unsafe fn show_bar(popup: HWND, words: &[String], chosen: Option<usize>, r: RECT) {
+    let s = bar;
+    let dc = GetDC(popup);
+    let font = ui_font(15);
+    let old = SelectObject(dc, font);
+    let mut edges = Vec::new();
+    let mut width = s(4);
+    for word in words {
+        let mut size = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &word.encode_utf16().collect::<Vec<_>>(), &mut size);
+        let cell = (size.cx + s(36)).max(s(72));
+        edges.push((width, width + cell));
+        width += cell + s(4);
+    }
+    SelectObject(dc, old);
+    let _ = DeleteObject(font);
+    ReleaseDC(popup, dc);
+    SHOWN.with(|shown| *shown.borrow_mut() = Shown { words: words.to_vec(), edges, chosen });
+    let height = s(HEIGHT);
+    let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = GetMonitorInfoW(mon, &mut mi);
+    width = width.min((mi.rcWork.right - mi.rcWork.left).max(s(120)));
+    let x = r.left.min(mi.rcWork.right - width).max(mi.rcWork.left);
+    let mut y = r.top - height - scale(4);
+    if y < mi.rcWork.top {
+        y = (r.bottom + scale(4)).min(mi.rcWork.bottom - height);
+    }
+    let _ = SetWindowPos(popup, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    let _ = InvalidateRect(popup, None, true);
+}
+
+fn is_modifier(vk: VIRTUAL_KEY) -> bool {
+    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU, VK_RMENU, VK_CAPITAL].contains(&vk)
+}
+
+fn input(vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS, mark: usize) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: mark } },
+    }
+}
+
+/// Shift, Ctrl, Alt.
+fn held() -> [bool; 3] {
+    [VK_SHIFT, VK_CONTROL, VK_MENU].map(|v| unsafe { GetAsyncKeyState(v.0 as i32) } < 0)
+}
+
+fn is_number(key: u16) -> bool {
+    ('1' as u16..='3' as u16).contains(&key)
+}
+
+fn key_name(key: u16) -> String {
+    if key == TAP {
+        return "tap it alone".into();
+    }
+    if is_number(key) {
+        return "+ 1, 2 or 3".into();
+    }
+    unsafe {
+        let mut scan = MapVirtualKeyW(key as u32, MAPVK_VK_TO_VSC) << 16;
+        // arrows, Insert, Home and friends are "extended" keys
+        if (0x21..=0x2E).contains(&key) {
+            scan |= 1 << 24;
+        }
+        let mut name = [0u16; 32];
+        let n = GetKeyNameTextW(scan as i32, &mut name);
+        format!("+ {}", String::from_utf16_lossy(&name[..n.max(0) as usize]))
+    }
+}
+
+/// Lets go of any held modifier, so it cannot turn our Backspace into Ctrl+Backspace.
+fn releases() -> Vec<INPUT> {
+    let keys = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU];
+    let down: Vec<_> = keys.into_iter().filter(|v| unsafe { GetAsyncKeyState(v.0 as i32) } < 0).collect();
+    let mut out = Vec::new();
+    if down.iter().any(|v| [VK_LMENU, VK_RMENU].contains(v)) {
+        // an unused key in between stops Windows opening the menu bar
+        out.push(input(VIRTUAL_KEY(0xE8), 0, KEYBD_EVENT_FLAGS(0), OURS));
+        out.push(input(VIRTUAL_KEY(0xE8), 0, KEYEVENTF_KEYUP, OURS));
+    }
+    for v in down {
+        let extended = if [VK_RCONTROL, VK_RMENU].contains(&v) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+        out.push(input(v, 0, extended | KEYEVENTF_KEYUP, OURS));
+    }
+    out
+}
+
+/// The character a key press will produce in the focused app's keyboard layout.
+fn translate(k: &KBDLLHOOKSTRUCT) -> Option<char> {
+    if k.vkCode == VK_PACKET.0 as u32 {
+        return char::from_u32(k.scanCode).filter(|c| !c.is_control());
+    }
+    unsafe {
+        let mut state = [0u8; 256];
+        for v in [VK_SHIFT, VK_CONTROL, VK_MENU, VK_RMENU] {
+            if GetAsyncKeyState(v.0 as i32) < 0 {
+                state[v.0 as usize] = 0x80;
+            }
+        }
+        state[VK_CAPITAL.0 as usize] = (GetKeyState(VK_CAPITAL.0 as i32) & 1) as u8;
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let mut buf = [0u16; 4];
+        // flag 4: do not disturb the system's dead-key state
+        let n = ToUnicodeEx(k.vkCode, k.scanCode, &state, &mut buf, 4, layout);
+        if n != 1 {
+            return None;
+        }
+        char::from_u32(buf[0] as u32).filter(|c| !c.is_control())
+    }
+}
+
+fn process_name(window: HWND) -> String {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(process);
+        if ok.is_err() {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit('\\').next().unwrap_or("").to_lowercase()
+    }
+}
+
+/// `release` is for picks made with a modifier still down.
+fn send(action: Action, release: bool) {
+    let Action::Replace { back, text, enter } = action else { return };
+    let mut inputs = if release { releases() } else { Vec::new() };
+    let mut tap = |vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS| {
+        inputs.push(input(vk, scan, flags, OURS));
+        inputs.push(input(vk, scan, flags | KEYEVENTF_KEYUP, OURS));
+    };
+    for _ in 0..back {
+        tap(VK_BACK, 0, KEYBD_EVENT_FLAGS(0));
+    }
+    for unit in text.encode_utf16() {
+        tap(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE);
+    }
+    if enter {
+        tap(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0));
+    }
+    // 0xE8 is an unused key code; our hook swallows it
+    inputs.push(input(VIRTUAL_KEY(0xE8), 0, KEYEVENTF_KEYUP, DONE));
+    with(|a| {
+        a.in_flight += 1;
+        a.since = Instant::now();
+    });
+    inject(&inputs);
+}
+
+fn inject(inputs: &[INPUT]) {
+    unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+        let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
+        if k.dwExtraInfo == DONE {
+            with(|a| a.in_flight = a.in_flight.saturating_sub(1));
+            return LRESULT(1);
+        }
+        let vk = VIRTUAL_KEY(k.vkCode as u16);
+        if k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY {
+            if is_modifier(vk) {
+                if let Some((action, swallow)) = with(|a| a.modifier_event(vk, down)) {
+                    if let Some(action) = action {
+                        send(action, true);
+                    }
+                    if swallow {
+                        return LRESULT(1);
+                    }
+                }
+            } else if down {
+                with(|a| a.tap = None);
+            }
+        }
+        if down && k.dwExtraInfo != OURS {
+            // injections happen outside the borrow
+            if let Some(Some(again)) = with(|a| a.defer(k)) {
+                inject(&again);
+                return LRESULT(1);
+            }
+            if let Some((action, swallow)) = with(|a| a.key(k)) {
+                let release = with(|a| std::mem::take(&mut a.release)) == Some(true);
+                send(action, release);
+                if swallow {
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let msg = wp.0 as u32;
+    if code >= 0 && (msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_MOUSEWHEEL) {
+        let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
+        with(|a| {
+            a.tap = None;
+            if msg != WM_MOUSEWHEEL && WindowFromPoint(m.pt) != a.popup {
+                a.lose_track(); // the cursor probably moved
+            }
+        });
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+fn scale(v: i32) -> i32 {
+    // Use the foreground monitor's DPI rather than the primary monitor's DPI.
+    // This keeps the popup proportional when the user moves between displays.
+    let dpi = unsafe {
+        let hwnd = GetForegroundWindow();
+        let d = GetDpiForWindow(hwnd);
+        if d == 0 { GetDpiForSystem() } else { d }
+    };
+    v * dpi as i32 / 96
+}
+
+/// Box measurements: screen scaling, then the user's size slider.
+fn bar(v: i32) -> i32 {
+    scale(v) * BAR_SIZE.load(Ordering::Relaxed) / 100
+}
+
+unsafe fn ui_font(size: i32) -> HFONT {
+    // Windows 11's font; Windows substitutes Segoe UI elsewhere
+    CreateFontW(-bar(size), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI Variable Text"))
+}
+
+fn dark_mode() -> bool {
+    let (mut light, mut size) = (1u32, 4u32);
+    let _ = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut light as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    light == 0
+}
+
+/// Windows colours are written blue-green-red.
+const fn rgb(v: u32) -> COLORREF {
+    COLORREF(((v & 0xFF) << 16) | (v & 0xFF00) | (v >> 16))
+}
+
+unsafe fn fill(dc: HDC, area: RECT, color: COLORREF, radius: i32) {
+    let brush = CreateSolidBrush(color);
+    let old_brush = SelectObject(dc, brush);
+    let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    let _ = RoundRect(dc, area.left, area.top, area.right + 1, area.bottom + 1, radius, radius);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    let _ = DeleteObject(brush);
+}
+
+unsafe fn paint_popup(hwnd: HWND, dc: HDC) {
+    let s = bar;
+    let dark = dark_mode();
+    let (back, chip, text, faint, accent) = if dark {
+        (rgb(0x2C2C2C), rgb(0x3D3D3D), rgb(0xFFFFFF), rgb(0x9E9E9E), rgb(0x60CDFF))
+    } else {
+        (rgb(0xF9F9F9), rgb(0xEDEDED), rgb(0x1A1A1A), rgb(0x8A8A8A), rgb(0x005FB8))
+    };
+    let mut area = RECT::default();
+    let _ = GetClientRect(hwnd, &mut area);
+    let brush = CreateSolidBrush(back);
+    FillRect(dc, &area, brush);
+    let _ = DeleteObject(brush);
+    let (font, small) = (ui_font(15), ui_font(10));
+    let old = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SHOWN.with(|shown| {
+        let shown = shown.borrow();
+        for (i, (word, &(left, right))) in shown.words.iter().zip(&shown.edges).enumerate() {
+            let mut cell = RECT { left, top: s(4), right, bottom: area.bottom - s(4) };
+            if shown.chosen == Some(i) {
+                fill(dc, cell, chip, s(8));
+                let mid = (left + right) / 2;
+                fill(dc, RECT { left: mid - s(8), top: cell.bottom - s(3), right: mid + s(8), bottom: cell.bottom }, accent, s(3));
+            }
+            // small number: the Ctrl shortcut
+            SelectObject(dc, small);
+            SetTextColor(dc, faint);
+            if NUMBERED.load(Ordering::Relaxed) {
+                let number: Vec<u16> = (i + 1).to_string().encode_utf16().collect();
+                let _ = TextOutW(dc, left + s(7), cell.top + s(4), &number);
+            }
+            SelectObject(dc, font);
+            SetTextColor(dc, text);
+            let mut label: Vec<u16> = word.encode_utf16().collect();
+            cell.left += s(8);
+            DrawTextW(dc, &mut label, &mut cell, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+    });
+    SelectObject(dc, old);
+    let _ = DeleteObject(font);
+    let _ = DeleteObject(small);
+}
+
+unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONUP => {
+            let x = (lp.0 & 0xFFFF) as i32;
+            let Some(row) = SHOWN.with(|s| s.borrow().edges.iter().position(|e| x >= e.0 && x < e.1)) else {
+                return LRESULT(0);
+            };
+            if let Some(Some(action)) = with(|a| a.choose(row, false)) {
+                send(action, true);
+            }
+            return LRESULT(0);
+        }
+        WM_ERASEBKGND => return LRESULT(1), // WM_PAINT draws everything
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            paint_popup(hwnd, dc);
+            let _ = EndPaint(hwnd, &ps);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+fn tray(hwnd: HWND, add: bool) {
+    unsafe {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            ..Default::default()
+        };
+        for (d, c) in data.szTip.iter_mut().zip("TypoFix".encode_utf16()) {
+            *d = c;
+        }
+        let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &data);
+    }
+}
+
+fn show(hwnd: HWND) {
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Fetches the Wikipedia list as plain wikitext.
+fn download() -> Result<usize> {
+    unsafe {
+        let session = WinHttpOpen(w!("TypoFix/0.1 (personal autocorrect)"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        let connect = WinHttpConnect(session, w!("en.wikipedia.org"), 443, 0);
+        let request = WinHttpOpenRequest(
+            connect,
+            w!("GET"),
+            w!("/wiki/Wikipedia:Lists_of_common_misspellings/For_machines?action=raw"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        let result = (|| -> Result<usize> {
+            if request.is_null() {
+                return Err(windows::core::Error::from_win32());
+            }
+            WinHttpSendRequest(request, None, None, 0, 0, 0)?;
+            WinHttpReceiveResponse(request, std::ptr::null_mut())?;
+            let mut body = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let mut n = 0;
+                WinHttpReadData(request, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut n)?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..n as usize]);
+            }
+            let text = String::from_utf8_lossy(&body);
+            // An error page must not replace a good list.
+            let count = Dictionary::new(&text, "").typo_count();
+            if count < 1000 {
+                return Err(windows::core::Error::from(E_FAIL));
+            }
+            std::fs::write(data_dir().join("typos.txt"), text.as_bytes()).map_err(|_| windows::core::Error::from(E_FAIL))?;
+            Ok(count)
+        })();
+        for h in [request, connect, session] {
+            if !h.is_null() {
+                let _ = WinHttpCloseHandle(h);
+            }
+        }
+        result
+    }
+}
+
+fn status_text(dict: &Dictionary) -> String {
+    let n = dict.typo_count();
+    if n < 1000 {
+        format!("{n} built-in fixes. Download the full list.")
+    } else {
+        format!("{n} fixes loaded.")
+    }
+}
+
+unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wp.0 & 0xFFFF;
+            match id {
+                ID_MODIFIER if (wp.0 >> 16) == 1 => {
+                    let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
+                    with(|a| {
+                        a.load_settings();
+                        a.modifier = choice.min(NO_MODIFIER);
+                        a.apply();
+                        a.save_settings();
+                    });
+                }
+                ID_KEY => {
+                    with(|a| {
+                        a.capturing = true;
+                        a.apply();
+                        // keep Space or Enter from pressing the button again
+                        let _ = SetFocus(a.window);
+                    });
+                }
+                1..=7 if lp.0 != 0 => {
+                    let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                    with(|a| {
+                        a.load_settings(); // keep hand edits to the file
+                        a.checks[id - 1] = on;
+                        a.apply();
+                        a.save_settings();
+                        a.lose_track();
+                    });
+                }
+                ID_DOWNLOAD => {
+                    with(|a| SetWindowTextW(a.status, w!("Downloading...")));
+                    let target = hwnd.0 as isize;
+                    std::thread::spawn(move || {
+                        let ok = download().is_ok();
+                        let _ = PostMessageW(HWND(target as *mut _), WM_DOWNLOADED, WPARAM(usize::from(ok)), LPARAM(0));
+                    });
+                }
+                ID_FILE => {
+                    with(|a| a.save_settings());
+                    ShellExecuteW(hwnd, w!("open"), &HSTRING::from(data_dir().as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                }
+                ID_PERSONAL => {
+                    let path = data_dir().join("personal.txt");
+                    if !path.exists() { let _ = std::fs::write(&path, "# One correction per line: misspelling->preferred spelling\n"); }
+                    ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                    with(|a| { a.dict = load_dictionary(); });
+                }
+                ID_EXCLUSIONS => {
+                    let path = data_dir().join("settings.ini");
+                    with(|a| a.save_settings());
+                    ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                }
+                ID_SHOW => show(hwnd),
+                ID_QUIT => {
+                    let _ = DestroyWindow(hwnd);
+                }
+                _ => {}
+            }
+        }
+        WM_HSCROLL => {
+            let track = HWND(lp.0 as *mut _);
+            let value = SendMessageW(track, TB_GETPOS, WPARAM(0), LPARAM(0)).0 as i32;
+            with(|a| {
+                let Some(i) = a.tracks.iter().position(|t| *t == track) else { return };
+                a.load_settings();
+                a.sliders[i] = value;
+                a.apply();
+                a.save_settings();
+                // show a sample next to the settings window
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let sample = ["sample", "preview", "words"].map(String::from);
+                show_bar(a.popup, &sample, Some(0), r);
+            });
+            SetTimer(hwnd, 3, 1500, None);
+            return LRESULT(0);
+        }
+        WM_DOWNLOADED => {
+            with(|a| {
+                a.dict = load_dictionary();
+                let text = if wp.0 == 1 { status_text(&a.dict) } else { "Download failed. See README.".into() };
+                let _ = SetWindowTextW(a.status, &HSTRING::from(text));
+            });
+        }
+        WM_ACTIVATE => {
+            if (wp.0 & 0xFFFF) != 0 {
+                with(|a| {
+                    a.load_settings();
+                    a.dict = load_dictionary();
+                    let _ = SetWindowTextW(a.status, &HSTRING::from(status_text(&a.dict)));
+                });
+            }
+        }
+        WM_REFRESH => {
+            // give the focus thread time to see the new caret position
+            SetTimer(hwnd, 1, 90, None);
+        }
+        WM_TIMER if wp.0 == 2 => {
+            // notice window switches before the first key is pressed
+            with(|a| a.check_foreground());
+        }
+        WM_TIMER if wp.0 == 3 => {
+            let _ = KillTimer(hwnd, 3);
+            with(|a| a.hide_popup());
+        }
+        WM_TIMER => {
+            let _ = KillTimer(hwnd, 1);
+            // paint at once, after the borrow has ended
+            if let Some(popup) = with(|a| {
+                a.refresh_popup();
+                a.popup
+            }) {
+                let _ = UpdateWindow(popup);
+            }
+        }
+        WM_TRAY => match lp.0 as u32 {
+            WM_LBUTTONUP => show(hwnd),
+            WM_RBUTTONUP => {
+                if let Ok(menu) = CreatePopupMenu() {
+                    let _ = AppendMenuW(menu, MF_STRING, ID_SHOW, w!("Settings"));
+                    let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit"));
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, None);
+                    let _ = DestroyMenu(menu);
+                }
+            }
+            _ => {}
+        },
+        WM_CLOSE => {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            tray(hwnd, false);
+            PostQuitMessage(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+pub fn fatal(message: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(message), w!("TypoFix"), MB_ICONERROR);
+    }
+}
+
+pub fn run() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // A second copy would correct everything twice.
+        let _mutex = CreateMutexW(None, true, w!("TypoFixSingleInstance"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        for (class, proc_, brush) in [
+            (w!("TypoFixMain"), main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, COLOR_BTNFACE),
+            (w!("TypoFixPopup"), popup_proc, COLOR_WINDOW),
+        ] {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(proc_),
+                hInstance: instance,
+                lpszClassName: class,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hbrBackground: HBRUSH((brush.0 + 1) as isize as *mut _),
+                ..Default::default()
+            });
+        }
+        let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
+        let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(500), None, None, instance, None)?;
+        let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
+
+        // rounded corners and a soft border on Windows 11; ignored on Windows 10
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), 4);
+        let border = if dark_mode() { rgb(0x454545) } else { rgb(0xDADADA) };
+        let _ = DwmSetWindowAttribute(popup, DWMWA_BORDER_COLOR, (&border as *const COLORREF).cast(), 4);
+
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let control = |class: PCWSTR, text: &str, style: i32, y: i32, width: i32, x: i32, id: usize| -> Result<HWND> {
+            let h = CreateWindowExW(Default::default(), class, &HSTRING::from(text), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style as u32), s(x), s(y), s(width), s(24), window, HMENU(id as *mut _), instance, None)?;
+            SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+            Ok(h)
+        };
+        let mut boxes = [HWND::default(); 7];
+        for (i, (_, label)) in CHECKS.iter().enumerate() {
+            boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
+        }
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES });
+        let mut tracks = [HWND::default(); 2];
+        for (i, &(_, label, low, high)) in SLIDERS.iter().enumerate() {
+            let y = 218 + 34 * i as i32;
+            control(w!("STATIC"), label, 0, y + 4, 90, 16, 0)?;
+            tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
+            SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
+        }
+        control(w!("STATIC"), "Pick a word", 0, 292, 90, 16, 0)?;
+        // CBS_DROPDOWNLIST; a combo box's height includes its open list
+        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(288), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
+        SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        for name in MODIFIERS {
+            SendMessageW(combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
+        }
+        let key_button = control(w!("BUTTON"), "", 0, 288, 130, 184, ID_KEY)?;
+        control(w!("BUTTON"), "Download typo list", 0, 326, 140, 16, ID_DOWNLOAD)?;
+        control(w!("BUTTON"), "Open data folder", 0, 326, 140, 164, ID_FILE)?;
+        control(w!("BUTTON"), "Personal dictionary", 0, 356, 140, 16, ID_PERSONAL)?;
+        control(w!("BUTTON"), "Edit excluded apps", 0, 356, 140, 164, ID_EXCLUSIONS)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 386, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 408, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 438, 346, 16, 0)?;
+
+        let mut app = App {
+            engine: Engine::default(),
+            dict: load_dictionary(),
+            checks: [true, true, true, true, true, true, false],
+            sliders: [100, 100],
+            tracks,
+            modifier: 0,
+            accept_key: TAP,
+            combo,
+            key_button,
+            capturing: false,
+            tap: None,
+            picked: false,
+            release: false,
+            in_flight: 0,
+            replays: 0,
+            since: Instant::now(),
+            exclude: Vec::new(),
+            window,
+            popup,
+            status,
+            boxes,
+            suggestions: Vec::new(),
+            last_fg: HWND::default(),
+            excluded_now: true,
+        };
+        app.load_settings();
+        app.save_settings();
+        let _ = SetWindowTextW(status, &HSTRING::from(status_text(&app.dict)));
+        APP.with(|a| *a.borrow_mut() = Some(app));
+
+        focus::start();
+        let _keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0)?;
+        let _mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0)?;
+        SetTimer(window, 2, 200, None);
+        tray(window, true);
+        show(window);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if !IsDialogMessageW(window, &msg).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        Ok(())
+    }
+}
