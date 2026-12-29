@@ -558,6 +558,11 @@ impl App {
     }
 
     fn refresh_popup(&mut self) {
+        // A delayed refresh can arrive just after the user cycles the highlight.
+        // Keep that explicit selection when the underlying suggestion list has
+        // not changed; otherwise Space could fall through to normal auto-correction.
+        let previous_suggestions = self.suggestions.clone();
+        let previous_highlighted = self.highlighted;
         let mut list = if self.checks[0] && self.checks[2] { self.engine.suggestions(&self.dict) } else { Vec::new() };
         if self.checks[0] && self.checks[2] {
             for value in emoji::suggestions(self.engine.current_word()) {
@@ -570,7 +575,12 @@ impl App {
             return;
         };
         let preview = self.engine.preview(&self.dict).map(|p| p.to_lowercase());
-        let chosen = preview.and_then(|p| list.iter().position(|w| w.to_lowercase() == p));
+        let preview_choice = preview.and_then(|p| list.iter().position(|w| w.to_lowercase() == p));
+        let chosen = if previous_suggestions == list {
+            previous_highlighted.filter(|&i| i < list.len()).or(preview_choice)
+        } else {
+            preview_choice
+        };
         self.suggestions = list;
         self.highlighted = chosen;
         self.style_popup();
