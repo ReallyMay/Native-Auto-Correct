@@ -393,6 +393,7 @@ pub struct Engine {
     declined: Option<char>,
     undo: Option<(String, String)>, // (what we put on screen, what was there)
     ignored: HashSet<String>,
+    rejected: Option<String>,
     cycle: Option<Cycle>,
 }
 
@@ -408,6 +409,17 @@ impl Engine {
     pub fn reset(&mut self) {
         let (opts, ignored) = (self.opts, std::mem::take(&mut self.ignored));
         *self = Engine { opts, ignored, ..Default::default() };
+    }
+
+    /// Loads words the user has explicitly restored after an automatic correction.
+    /// These remain excluded from automatic correction across app restarts.
+    pub fn load_ignored(&mut self, words: impl IntoIterator<Item = String>) {
+        self.ignored.extend(words.into_iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()));
+    }
+
+    /// Returns the latest correction the user rejected with Backspace.
+    pub fn take_rejected(&mut self) -> Option<String> {
+        self.rejected.take()
     }
 
     pub fn context(&mut self, context: Context) {
@@ -604,7 +616,8 @@ impl Engine {
         if let Some((shown, original)) = self.undo.take() {
             if !self.hold {
                 let word = original.trim_end_matches(|c| !is_word_char(c)).to_lowercase();
-                self.ignored.insert(word);
+                self.ignored.insert(word.clone());
+                self.rejected = Some(word);
                 self.edit(shown.chars().count(), &original);
                 return replace(shown.chars().count(), original);
             }
@@ -741,6 +754,15 @@ mod tests {
     fn backspace_undoes_once_and_is_remembered() {
         let mut e = Engine::default();
         assert_eq!(typing(&mut e, "teh <"), "teh ");
+        assert_eq!(e.take_rejected().as_deref(), Some("teh"));
+        assert_eq!(typing(&mut e, "teh "), "teh ");
+        assert_eq!(e.take_rejected(), None);
+    }
+
+    #[test]
+    fn rejected_words_can_be_loaded_between_sessions() {
+        let mut e = Engine::default();
+        e.load_ignored(vec!["teh".to_string()]);
         assert_eq!(typing(&mut e, "teh "), "teh ");
     }
 
