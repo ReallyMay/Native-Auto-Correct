@@ -737,6 +737,14 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             return LRESULT(1);
         }
         let vk = VIRTUAL_KEY(k.vkCode as u16);
+        // Once a physical keydown is consumed, swallow auto-repeat keydowns too.
+        // Otherwise a held/repeating Backspace can undo the correction, then send
+        // subsequent Backspaces to the target and erase the restored word.
+        if down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY
+            && with(|a| a.swallowed_keys.contains(&vk.0)).unwrap_or(false)
+        {
+            return LRESULT(1);
+        }
         // A consumed keydown must have its matching keyup consumed as well. Passing
         // an orphan keyup through can leave native controls in inconsistent states.
         if !down && k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY
