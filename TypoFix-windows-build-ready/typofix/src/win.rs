@@ -263,7 +263,7 @@ impl App {
             } else if k.trim() == "suggest_accept_mod" {
                 self.accept_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(NO_MODIFIER);
             } else if k.trim() == "suggest_accept_key" {
-                self.accept_accept_key = v.trim().parse().unwrap_or(VK_SPACE.0);
+                self.accept_accept_key = v.trim().parse().unwrap_or(VK_RETURN.0);
             } else if k.trim() == "popup_position" {
                 self.popup_position = v.trim().parse().unwrap_or(0).min(2);
             } else if let Some(i) = SLIDERS.iter().position(|c| c.0 == k.trim()) {
@@ -447,7 +447,7 @@ impl App {
 
     fn capture_accept(&mut self, vk: VIRTUAL_KEY) {
         self.accept_capturing = false;
-        self.accept_accept_key = if vk == VK_ESCAPE { VK_SPACE.0 } else { vk.0 };
+        self.accept_accept_key = if vk == VK_ESCAPE { VK_RETURN.0 } else { vk.0 };
         self.apply();
         self.save_settings();
         unsafe { let _ = SetWindowTextW(self.status, w!("Suggestion acceptance key saved.")); }
@@ -1757,7 +1757,7 @@ pub fn run() -> Result<()> {
             position_combo,
             popup_position: 0,
             accept_modifier: NO_MODIFIER,
-            accept_accept_key: VK_SPACE.0,
+            accept_accept_key: VK_RETURN.0,
             accept_combo,
             accept_button,
             accept_capturing: false,
