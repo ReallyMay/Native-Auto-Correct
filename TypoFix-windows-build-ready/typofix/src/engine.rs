@@ -406,6 +406,7 @@ pub struct Engine {
     ignored: HashSet<String>,
     cycle: Option<Cycle>,
     rejected_feedback: Option<(String, String)>,
+    accepted_feedback: bool,
 }
 
 /// Lets the same shortcut step through the other suggestions.
@@ -537,7 +538,8 @@ impl Engine {
     }
 
     pub fn on_char(&mut self, c: char, dict: &Dictionary) -> Action {
-        self.undo = None;
+        let just_corrected = self.undo.take().is_some();
+        self.accepted_feedback = false;
         self.auto_cap = None;
         self.cycle = None;
         let declined = self.declined.take();
@@ -557,6 +559,12 @@ impl Engine {
         }
 
         let after_word = self.text.strip_suffix(' ').is_some_and(|t| t.ends_with(|c: char| c.is_alphanumeric() || c == ')' || c == '"'));
+        if c == ' ' && after_word && !self.hold && !self.blind && just_corrected {
+            // A second space confirms the correction that was just applied.
+            self.edit(1, " ");
+            self.accepted_feedback = true;
+            return replace(1, " ".into());
+        }
         if c == ' ' && after_word && self.opts.punctuation && !self.hold && !self.blind {
             self.edit(1, ". ");
             return replace(1, ". ".into());
@@ -633,6 +641,7 @@ impl Engine {
 
     /// Returns the correction rejected by the latest Backspace, if any.
     pub fn take_rejected_feedback(&mut self) -> Option<(String, String)> { self.rejected_feedback.take() }
+    pub fn take_accepted_feedback(&mut self) -> bool { std::mem::take(&mut self.accepted_feedback) }
 
     /// Uses suggestion `i` and remembers the rest.
     pub fn pick(&mut self, list: &[String], i: usize) -> Action {
@@ -744,6 +753,16 @@ mod tests {
         let d = dict().with_profile(vec!["TypoFix".to_string()], vec!["teh->the".to_string()]);
         assert!(d.suggest("teh").is_empty());
         assert!(d.suggest("TypoFix").is_empty());
+    }
+
+    #[test]
+    fn double_space_confirms_a_just_applied_correction() {
+        let mut e = Engine::default();
+        let d = dict();
+        e.on_char('t', &d); e.on_char('e', &d); e.on_char('h', &d);
+        assert!(matches!(e.on_char(' ', &d), Action::Replace { .. }));
+        assert!(matches!(e.on_char(' ', &d), Action::Replace { .. }));
+        assert!(e.take_accepted_feedback());
     }
 
     #[test]
