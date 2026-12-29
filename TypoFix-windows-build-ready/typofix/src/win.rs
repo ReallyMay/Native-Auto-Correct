@@ -781,13 +781,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
         if k.dwExtraInfo == DONE {
-            let next = with(|a| {
-                a.in_flight = a.in_flight.saturating_sub(1);
-                None
-            }).flatten();
-            if let Some(action) = next {
-                send(action, true);
-            }
+            with(|a| a.in_flight = a.in_flight.saturating_sub(1));
             return LRESULT(1);
         }
         // REPLAY_PICK is an internal shortcut event. Its keydown is inspected below
