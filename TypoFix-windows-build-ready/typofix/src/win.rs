@@ -73,7 +73,7 @@ const TB_SETRANGE: u32 = WM_USER + 6;
 static BAR_SIZE: AtomicI32 = AtomicI32::new(100);
 static POPUP_POSITION: AtomicI32 = AtomicI32::new(0);
 
-const CHECKS: [(&str, &str); 8] = [
+const CHECKS: [(&str, &str); 9] = [
     ("enabled", "Enabled"),
     ("autocorrect", "Replace misspelled words"),
     ("suggestions", "Show suggestions"),
@@ -82,6 +82,7 @@ const CHECKS: [(&str, &str); 8] = [
     ("period_on_send", "Add a period when I send a message"),
     ("fallback", "Use the top suggestion for unknown words"),
     ("learn_rejected_words", "Learn words when I reject a correction"),
+    ("disable_native_autocorrect", "Disable Windows built-in autocorrect"),
 ];
 
 const DEFAULT_EXCLUDE: &str = "windowsterminal.exe,cmd.exe,powershell.exe,pwsh.exe,conhost.exe,code.exe,devenv.exe,keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe,mstsc.exe";
@@ -89,7 +90,7 @@ const DEFAULT_EXCLUDE: &str = "windowsterminal.exe,cmd.exe,powershell.exe,pwsh.e
 struct App {
     engine: Engine,
     dict: Dictionary,
-    checks: [bool; 8],
+    checks: [bool; 9],
     sliders: [i32; 3],
     tracks: [HWND; 3],
     modifier: usize,
@@ -111,7 +112,7 @@ struct App {
     window: HWND,
     popup: HWND,
     status: HWND,
-    boxes: [HWND; 8],
+    boxes: [HWND; 9],
     suggestions: Vec<String>,
     last_fg: HWND,
     excluded_now: bool,
@@ -217,6 +218,7 @@ impl App {
         self.exclude = exclude.lines().flat_map(|line| line.split(',')).map(|s| s.trim().trim_matches('"').to_lowercase()).filter(|s| !s.is_empty() && !s.starts_with('#')).collect();
         self.last_fg = HWND::default();
         self.apply();
+        if self.checks[8] { let _ = set_native_autocorrect(true); }
     }
 
     fn save_settings(&self) {
@@ -322,7 +324,13 @@ impl App {
             }
         } else if self.tap.take().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
             let action = self.choose(0, true);
-            let swallow = action.is_some() && self.modifier == 2; // a lone Alt opens menus
+            // A Shift keydown has already reached the target app. Balance it with
+            // an injected keyup before typing the replacement, then swallow the
+            // physical keyup so Shift cannot remain logically held during SendInput.
+            let swallow = action.is_some() && (self.modifier == 2 || self.modifier == 0);
+            if swallow && self.modifier == 0 {
+                inject(&[input(vk, 0, KEYEVENTF_KEYUP, OURS)]);
+            }
             return (action, swallow);
         }
         (None, false)
@@ -799,6 +807,22 @@ fn dark_mode() -> bool {
     light == 0
 }
 
+/// Sets the per-user Windows touch-keyboard autocorrection preference.
+/// Open native text apps may need restarting before they pick up the change.
+fn set_native_autocorrect(disabled: bool) -> bool {
+    let value: u32 = if disabled { 0 } else { 1 };
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\\\Microsoft\\\\TabletTip\\\\1.7"),
+            w!("EnableAutocorrection"),
+            REG_VALUE_TYPE(REG_DWORD.0),
+            Some((&value as *const u32).cast()),
+            std::mem::size_of::<u32>() as u32,
+        ).is_ok()
+    }
+}
+
 /// Windows colours are written blue-green-red.
 const fn rgb(v: u32) -> COLORREF {
     COLORREF(((v & 0xFF) << 16) | (v & 0xFF00) | (v >> 16))
@@ -1259,11 +1283,16 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
                     with(|a| { a.load_settings(); a.popup_position = choice.min(2); a.apply(); a.save_settings(); });
                 }
-                1..=8 if lp.0 != 0 => {
+                1..=9 if lp.0 != 0 => {
                     let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
                     with(|a| {
                         a.load_settings(); // keep hand edits to the file
                         a.checks[id - 1] = on;
+                        if id == 9 {
+                            let result = set_native_autocorrect(on);
+                            let message = if result { if on { "Windows built-in autocorrect disabled. Restart open apps to apply." } else { "Windows built-in autocorrect enabled. Restart open apps to apply." } } else { "Could not change the Windows autocorrect setting." };
+                            let _ = SetWindowTextW(a.status, &HSTRING::from(message));
+                        }
                         a.apply();
                         a.save_settings();
                         a.lose_track();
@@ -1421,7 +1450,7 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(680), None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(710), None, None, instance, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         // rounded corners and a soft border on Windows 11; ignored on Windows 10
@@ -1436,49 +1465,49 @@ pub fn run() -> Result<()> {
             SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             Ok(h)
         };
-        let mut boxes = [HWND::default(); 8];
+        let mut boxes = [HWND::default(); 9];
         for (i, (_, label)) in CHECKS.iter().enumerate() {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
         }
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
         let mut tracks = [HWND::default(); 3];
         for (i, &(_, label, low, high)) in SLIDERS.iter().enumerate() {
-            let y = 236 + 34 * i as i32;
+            let y = 264 + 34 * i as i32;
             control(w!("STATIC"), label, 0, y + 4, 90, 16, 0)?;
             tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
             SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
         }
-        control(w!("STATIC"), "Pick word / emoji", 0, 348, 90, 16, 0)?;
+        control(w!("STATIC"), "Pick word / emoji", 0, 376, 90, 16, 0)?;
         // CBS_DROPDOWNLIST; a combo box's height includes its open list
-        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(344), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
+        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
         SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS {
             SendMessageW(combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
         }
-        let key_button = control(w!("BUTTON"), "", 0, 344, 130, 184, ID_KEY)?;
-        control(w!("STATIC"), "Emoji shortcut", 0, 376, 90, 16, 0)?;
+        let key_button = control(w!("BUTTON"), "", 0, 372, 130, 184, ID_KEY)?;
+        control(w!("STATIC"), "Emoji shortcut", 0, 404, 90, 16, 0)?;
         let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(372), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
         SendMessageW(emoji_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in MODIFIERS { SendMessageW(emoji_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        let emoji_key_button = control(w!("BUTTON"), "", 0, 372, 130, 184, ID_EMOJI_KEY)?;
-        control(w!("STATIC"), "Popup position", 0, 404, 90, 16, 0)?;
-        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
+        let emoji_key_button = control(w!("BUTTON"), "", 0, 400, 130, 184, ID_EMOJI_KEY)?;
+        control(w!("STATIC"), "Popup position", 0, 432, 90, 16, 0)?;
+        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(428), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
         SendMessageW(position_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
         for name in ["Automatic", "Above caret", "Below caret"] { SendMessageW(position_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        control(w!("BUTTON"), "Download typo list", 0, 436, 140, 16, ID_DOWNLOAD)?;
-        control(w!("BUTTON"), "Open data folder", 0, 436, 140, 164, ID_FILE)?;
-        control(w!("BUTTON"), "Personal dictionary", 0, 466, 140, 16, ID_PERSONAL)?;
-        control(w!("BUTTON"), "Edit excluded apps", 0, 466, 140, 164, ID_EXCLUSIONS)?;
-        control(w!("BUTTON"), "You Suck at Typing", 0, 496, 140, 16, ID_STATS)?;
-        control(w!("BUTTON"), "Backup / Restore", 0, 496, 140, 164, ID_BACKUP)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 526, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 548, 346, 16, 0)?;
-        let status = control(w!("STATIC"), "", 0, 578, 346, 16, 0)?;
+        control(w!("BUTTON"), "Download typo list", 0, 464, 140, 16, ID_DOWNLOAD)?;
+        control(w!("BUTTON"), "Open data folder", 0, 464, 140, 164, ID_FILE)?;
+        control(w!("BUTTON"), "Personal dictionary", 0, 496, 140, 16, ID_PERSONAL)?;
+        control(w!("BUTTON"), "Edit excluded apps", 0, 496, 140, 164, ID_EXCLUSIONS)?;
+        control(w!("BUTTON"), "You Suck at Typing", 0, 526, 140, 16, ID_STATS)?;
+        control(w!("BUTTON"), "Backup / Restore", 0, 526, 140, 164, ID_BACKUP)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 556, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 578, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 608, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
             dict: load_dictionary(),
-            checks: [true, true, true, true, true, true, false, true],
+            checks: [true, true, true, true, true, true, false, true, false],
             sliders: [100, 100, 100],
             tracks,
             modifier: 0,
