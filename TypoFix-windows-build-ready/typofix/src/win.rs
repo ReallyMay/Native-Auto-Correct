@@ -114,7 +114,7 @@ struct App {
     popup_position: usize,
     tap: Option<Instant>,
     release: bool, // the next thing sent must first let go of modifiers
-    picked: bool, // a word was just picked, so the shortcut now means "next"
+    highlighted: Option<usize>, // highlighted suggestion; text is not changed until accepted
     exclude: Vec<String>,
     window: HWND,
     popup: HWND,
@@ -124,7 +124,6 @@ struct App {
     last_fg: HWND,
     excluded_now: bool,
     in_flight: u32, // corrections sent but not yet delivered
-    pending_picks: u32, // rapid modifier taps queued until the current replacement completes
     replays: u32,   // held-back keys not yet delivered
     swallowed_keys: HashSet<u16>, // keydowns consumed by TypoFix; consume their matching keyups too
     since: Instant,
@@ -291,7 +290,6 @@ impl App {
     }
 
     fn lose_track(&mut self) {
-        self.pending_picks = 0;
         self.engine.reset();
         self.hide_popup();
         focus::invalidate();
@@ -299,37 +297,26 @@ impl App {
 
     fn hide_popup(&mut self) {
         self.suggestions.clear();
-        self.picked = false;
+        self.highlighted = None;
         unsafe {
             let _ = ShowWindow(self.popup, SW_HIDE);
         }
     }
 
-    /// Applies suggestion `i`, or the following one if `again`.
-    fn choose(&mut self, i: usize, again: bool) -> Option<Action> {
+    /// Applies a suggestion only after an explicit acceptance action.
+    fn choose(&mut self, i: usize) -> Option<Action> {
         let anchor = focus::safe_anchor()?;
         if self.suggestions.is_empty() || unsafe { GetForegroundWindow() } != self.last_fg {
             return None;
         }
         self.engine.hold = false;
-        let (action, at) = if self.picked {
-            // step on, or jump to the word that was clicked
-            self.engine.pick_next((!again).then_some(i))?
-        } else {
-            (self.engine.pick(&self.suggestions, i), i)
-        };
+        let action = self.engine.accept(self.suggestions.get(i)?);
         if action == Action::Pass {
             return None;
         }
-        let emoji_pick = !again && self.suggestions.get(i).is_some_and(|s| !s.chars().any(char::is_alphabetic));
+        let emoji_pick = self.suggestions.get(i).is_some_and(|s| !s.chars().any(char::is_alphabetic));
         if emoji_pick { self.profile.record_emoji(); } else { self.profile.record_correction(true); }
-        if is_number(self.accept_key) {
-            self.hide_popup();
-        } else {
-            // stay open so another press can move on
-            self.picked = true;
-            unsafe { show_bar(self.popup, &self.suggestions, Some(at), anchor) };
-        }
+        self.hide_popup();
         Some(action)
     }
 
@@ -350,24 +337,15 @@ impl App {
                 self.tap = Some(Instant::now());
             }
         } else if self.tap.take().is_some_and(|t| t.elapsed() < Duration::from_millis(350)) {
-            // A rapid second/third tap must not start another delete-and-type
-            // sequence while the previous one is still being delivered. Queue the
-            // cycle step and let the completion marker drain it in order.
-            let queued = self.in_flight > 0;
-            let action = if queued {
-                self.pending_picks = self.pending_picks.saturating_add(1);
-                None
-            } else {
-                self.choose(0, true)
-            };
-            // Shift/Alt keydown has already reached the target. Balance it now if
-            // we consume the physical keyup, including when the pick is queued.
-            let swallow = (action.is_some() || queued) && (self.modifier == 2 || self.modifier == 0);
-            if swallow {
-                let flags = if vk == VK_RMENU { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
-                inject(&[input(vk, 0, flags | KEYEVENTF_KEYUP, OURS)]);
+            // Browsing suggestions changes only the visual highlight. The target
+            // text is untouched until Space, a configured pick key, or a click.
+            if !self.suggestions.is_empty() {
+                self.highlighted = Some(self.highlighted.map_or(0, |i| (i + 1) % self.suggestions.len()));
+                if let Some(anchor) = focus::safe_anchor() {
+                    unsafe { show_bar(self.popup, &self.suggestions, self.highlighted, anchor) };
+                }
             }
-            return (action, swallow);
+            return (None, false);
         }
         (None, false)
     }
@@ -414,7 +392,7 @@ impl App {
     /// of it, so hold it back and queue it again behind the correction.
     fn defer(&mut self, k: &KBDLLHOOKSTRUCT) -> Option<Vec<INPUT>> {
         if self.since.elapsed() > Duration::from_millis(500) {
-            (self.in_flight, self.replays, self.pending_picks) = (0, 0, 0); // Windows dropped something
+            (self.in_flight, self.replays) = (0, 0); // Windows dropped something
         }
         let replayed = k.dwExtraInfo == REPLAY || k.dwExtraInfo == REPLAY_PICK;
         if replayed {
@@ -524,7 +502,7 @@ impl App {
         }
         // whatever was suggested belongs to the text as it was before this key
         self.suggestions.clear();
-        self.picked = false;
+        self.highlighted = None;
         if down(VK_LWIN) || down(VK_RWIN) || (ctrl != alt) {
             self.lose_track(); // shortcuts move or edit text
             return PASS;
@@ -584,6 +562,7 @@ impl App {
         let preview = self.engine.preview(&self.dict).map(|p| p.to_lowercase());
         let chosen = preview.and_then(|p| list.iter().position(|w| w.to_lowercase() == p));
         self.suggestions = list;
+        self.highlighted = chosen;
         self.style_popup();
         unsafe { show_bar(self.popup, &self.suggestions, chosen, anchor) };
     }
@@ -794,10 +773,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         if k.dwExtraInfo == DONE {
             let next = with(|a| {
                 a.in_flight = a.in_flight.saturating_sub(1);
-                if a.in_flight == 0 && a.pending_picks > 0 {
-                    a.pending_picks -= 1;
-                    a.choose(0, true)
-                } else { None }
+                None
             }).flatten();
             if let Some(action) = next {
                 send(action, true);
@@ -999,7 +975,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let Some(row) = SHOWN.with(|s| s.borrow().edges.iter().position(|e| x >= e.0 && x < e.1)) else {
                 return LRESULT(0);
             };
-            if let Some(Some(action)) = with(|a| a.choose(row, false)) {
+            if let Some(Some(action)) = with(|a| a.choose(row)) {
                 send(action, true);
             }
             return LRESULT(0);
