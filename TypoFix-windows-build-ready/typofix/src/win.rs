@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const OURS: usize = 0x5459_5046; // marks keystrokes we generate ourselves
 const REPLAY: usize = OURS + 1; // a key we held back and are typing again
+const REPLAY_PICK: usize = OURS + 3; // a deferred suggestion shortcut; preserve its key identity
 const DONE: usize = OURS + 2; // marks the end of a correction
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_REFRESH: u32 = WM_APP + 2;
@@ -382,7 +383,7 @@ impl App {
         if self.since.elapsed() > Duration::from_millis(500) {
             (self.in_flight, self.replays) = (0, 0); // Windows dropped something
         }
-        let replayed = k.dwExtraInfo == REPLAY;
+        let replayed = k.dwExtraInfo == REPLAY || k.dwExtraInfo == REPLAY_PICK;
         if replayed {
             self.replays = self.replays.saturating_sub(1);
             // A queued key is already being replayed after the replacement. Never
@@ -394,6 +395,20 @@ impl App {
             return None;
         }
         self.replays += 1;
+        let held_mods = held();
+        let modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.modifier));
+        let emoji_modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.emoji_modifier));
+        let is_pick = (vk.0 == self.accept_key && self.accept_key != TAP && modifier_ok)
+            || (vk.0 == self.emoji_accept_key && emoji_modifier_ok);
+        if is_pick {
+            // Preserve the virtual key: replaying its Unicode character would type
+            // the shortcut into the word instead of selecting the next suggestion.
+            let flags = if k.flags.contains(LLKHF_EXTENDED) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+            return Some(vec![
+                input(vk, k.scanCode as u16, flags, REPLAY_PICK),
+                input(vk, k.scanCode as u16, flags | KEYEVENTF_KEYUP, REPLAY_PICK),
+            ]);
+        }
         let down = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
         // keep the character as typed, even if Shift is released before it is replayed
         let typed = if down(VK_CONTROL) != down(VK_MENU) { None } else { translate(k) };
@@ -409,6 +424,7 @@ impl App {
     fn key(&mut self, k: &KBDLLHOOKSTRUCT) -> (Action, bool) {
         const PASS: (Action, bool) = (Action::Pass, false);
         let vk = VIRTUAL_KEY(k.vkCode as u16);
+        let replay_pick = k.dwExtraInfo == REPLAY_PICK;
         if self.emoji_capturing && !is_modifier(vk) {
             if unsafe { GetForegroundWindow() } == self.window {
                 self.capture_emoji(vk);
@@ -457,7 +473,7 @@ impl App {
         let pressed = held();
         let modifier_ok = (0..3).all(|m| pressed[m] == (m == self.modifier));
         let emoji_modifier_ok = (0..3).all(|m| pressed[m] == (m == self.emoji_modifier));
-        if vk.0 == self.emoji_accept_key && emoji_modifier_ok {
+        if vk.0 == self.emoji_accept_key && (emoji_modifier_ok || replay_pick) {
             if let Some(i) = self.suggestions.iter().position(|s| !s.chars().any(char::is_alphabetic)) {
                 if let Some(action) = self.choose(i, false) {
                     self.release = true;
@@ -467,7 +483,7 @@ impl App {
         }
         let number = if is_number(self.accept_key) { (vk.0 as usize).checked_sub('1' as usize).filter(|&n| n < 3) } else { None };
         let wanted = number.or((self.accept_key != TAP && vk.0 == self.accept_key).then_some(0));
-        if let Some(n) = wanted.filter(|_| modifier_ok) {
+        if let Some(n) = wanted.filter(|_| modifier_ok || replay_pick) {
             if let Some(a) = self.choose(n, number.is_none()) {
                 self.release = true;
                 return (a, true);
