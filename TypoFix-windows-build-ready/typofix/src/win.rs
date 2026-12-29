@@ -34,6 +34,8 @@ const ID_SHOW: usize = 102;
 const ID_QUIT: usize = 103;
 const ID_PERSONAL: usize = 104;
 const ID_EXCLUSIONS: usize = 105;
+const ID_STATS: usize = 106;
+const ID_BACKUP: usize = 107;
 const HEIGHT: i32 = 40; // suggestion bar, before DPI scaling
 // settings key, label, lowest, highest
 const SLIDERS: [(&str, &str, i32, i32); 2] = [("box_size", "Box size", 80, 170), ("box_opacity", "Box opacity", 50, 100)];
@@ -918,6 +920,23 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     with(|a| a.save_settings());
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
+                ID_STATS => {
+                    with(|a| {
+                        let s = a.profile.stats;
+                        let body = format!("Corrections made: {}\nCorrections rejected: {}\nSuggestions accepted: {}\nEmoji selected: {}\n\nAll statistics stay on this PC.", s.corrections, s.rejected, s.accepted, s.emoji_picks);
+                        let _ = MessageBoxW(hwnd, &HSTRING::from(body), w!("You Suck at Typing — statistics"), MB_OK | MB_ICONINFORMATION);
+                    });
+                }
+                ID_BACKUP => {
+                    let backup = data_dir().join("Backup");
+                    let choice = MessageBoxW(hwnd, w!("Yes = restore the saved backup. No = create/update the backup. Cancel = do nothing."), w!("TypoFix backup / restore"), MB_YESNOCANCEL | MB_ICONQUESTION);
+                    with(|a| {
+                        let result = if choice == IDYES { a.profile.restore_from(&backup) } else if choice == IDNO { a.save_settings(); a.profile.backup_to(&backup) } else { return; };
+                        let message = if result.is_ok() { if choice == IDYES { "Backup restored." } else { "Backup created." } } else { "Backup operation failed. Check the TypoFix data folder." };
+                        let _ = MessageBoxW(hwnd, &HSTRING::from(message), w!("TypoFix"), MB_OK | if result.is_ok() { MB_ICONINFORMATION } else { MB_ICONERROR });
+                        if result.is_ok() && choice == IDYES { a.dict = load_dictionary(); a.load_settings(); }
+                    });
+                }
                 ID_SHOW => show(hwnd),
                 ID_QUIT => {
                     let _ = DestroyWindow(hwnd);
@@ -1039,7 +1058,7 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(500), None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(540), None, None, instance, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         // rounded corners and a soft border on Windows 11; ignored on Windows 10
@@ -1078,9 +1097,11 @@ pub fn run() -> Result<()> {
         control(w!("BUTTON"), "Open data folder", 0, 326, 140, 164, ID_FILE)?;
         control(w!("BUTTON"), "Personal dictionary", 0, 356, 140, 16, ID_PERSONAL)?;
         control(w!("BUTTON"), "Edit excluded apps", 0, 356, 140, 164, ID_EXCLUSIONS)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 386, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 408, 346, 16, 0)?;
-        let status = control(w!("STATIC"), "", 0, 438, 346, 16, 0)?;
+        control(w!("BUTTON"), "You Suck at Typing", 0, 386, 140, 16, ID_STATS)?;
+        control(w!("BUTTON"), "Backup / Restore", 0, 386, 140, 164, ID_BACKUP)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 416, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 438, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 468, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
