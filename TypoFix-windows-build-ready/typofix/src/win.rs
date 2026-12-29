@@ -399,11 +399,12 @@ impl App {
             let _ = PostMessageW(self.window, WM_REFRESH, WPARAM(0), LPARAM(0));
         }
         let rejected = self.engine.take_rejected_feedback();
+        let accepted = self.engine.take_accepted_feedback();
         if let Some((original, replacement)) = rejected {
             self.profile.record_rejection(&original, &replacement);
             self.dict = load_dictionary();
         } else if matches!(action, Action::Replace { .. }) {
-            self.profile.record_correction(false);
+            self.profile.record_correction(accepted);
         }
         let swallow = action != Action::Pass;
         (action, swallow)
