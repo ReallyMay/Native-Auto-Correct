@@ -44,6 +44,7 @@ const ID_STATS: usize = 106;
 const ID_BACKUP: usize = 107;
 const ID_LOG_FILE: usize = 108;
 const ID_DIAGNOSTICS: usize = 109;
+const ID_STOP_DIAGNOSTICS: usize = 110;
 const ID_MANAGER_ENTRY: usize = 201;
 const ID_MANAGER_PATH: usize = 202;
 const ID_MANAGER_LIST: usize = 203;
@@ -142,34 +143,64 @@ struct App {
     since: Instant,
     profile: Profile,
     diagnostics: bool,
-    diagnostics_box: HWND,
 }
 
 // Opt-in diagnostics are written off the keyboard-hook thread. Only virtual-key codes,
 // event types and replacement lengths are recorded; typed text is never logged.
-static DIAGNOSTICS: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+enum DiagnosticMessage { Start(PathBuf), Line(String), Stop }
+
+static DIAGNOSTICS: OnceLock<Option<SyncSender<DiagnosticMessage>>> = OnceLock::new();
 static DIAGNOSTICS_ENABLED: AtomicBool = AtomicBool::new(false);
 
-fn diagnostic(event: impl Into<String>) {
-    if !DIAGNOSTICS_ENABLED.load(Ordering::Relaxed) {
-        return;
-    }
-    let sender = DIAGNOSTICS.get_or_init(|| {
-        let (tx, rx) = mpsc::sync_channel::<String>(512);
+fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
+    DIAGNOSTICS.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<DiagnosticMessage>(512);
         thread::Builder::new().name("typofix-diagnostics".into()).spawn(move || {
-            let path = data_dir().join("diagnostics.log");
-            while let Ok(line) = rx.recv() {
-                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                    let _ = writeln!(file, "{line}");
+            let mut file: Option<std::fs::File> = None;
+            while let Ok(message) = rx.recv() {
+                match message {
+                    DiagnosticMessage::Start(path) => {
+                        if let Some(mut previous) = file.take() { let _ = previous.flush(); }
+                        file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
+                    }
+                    DiagnosticMessage::Line(line) => {
+                        if let Some(active) = file.as_mut() { let _ = writeln!(active, "{line}"); }
+                    }
+                    DiagnosticMessage::Stop => {
+                        if let Some(mut active) = file.take() { let _ = active.flush(); }
+                    }
                 }
             }
         }).ok()?;
         Some(tx)
-    });
-    if let Some(sender) = sender {
+    }).as_ref()
+}
+
+fn start_diagnostics() {
+    let Some(sender) = diagnostics_sender() else { return; };
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let mut path = data_dir().join(format!("diagnostics-{stamp}-{}.log", std::process::id()));
+    let mut suffix = 1u32;
+    while path.exists() {
+        path = data_dir().join(format!("diagnostics-{stamp}-{}-{suffix}.log", std::process::id()));
+        suffix += 1;
+    }
+    if sender.send(DiagnosticMessage::Start(path)).is_ok() {
+        DIAGNOSTICS_ENABLED.store(true, Ordering::Relaxed);
+    }
+}
+
+fn stop_diagnostics() {
+    DIAGNOSTICS_ENABLED.store(false, Ordering::Relaxed);
+    if let Some(sender) = diagnostics_sender() { let _ = sender.send(DiagnosticMessage::Stop); }
+}
+
+fn diagnostic(event: impl Into<String>) {
+    if !DIAGNOSTICS_ENABLED.load(Ordering::Relaxed) { return; }
+    if let Some(sender) = diagnostics_sender() {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let line = format!("{stamp} {}", event.into());
-        match sender.try_send(line) {
+        match sender.try_send(DiagnosticMessage::Line(line)) {
             Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
         }
     }
@@ -338,8 +369,6 @@ impl App {
         for (i, t) in self.tracks.iter().enumerate() {
             unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
         }
-        DIAGNOSTICS_ENABLED.store(self.diagnostics, Ordering::Relaxed);
-        unsafe { SendMessageW(self.diagnostics_box, BM_SETCHECK, WPARAM(usize::from(self.diagnostics)), LPARAM(0)); }
         self.style_popup();
         // a bare key needs to be something; Tab is the usual choice
         if self.modifier == NO_MODIFIER && self.accept_key == TAP {
@@ -1526,19 +1555,15 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     });
                 }
                 ID_DIAGNOSTICS => {
-                    let enabled = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
-                    with(|a| {
-                        a.diagnostics = enabled;
-                        a.apply();
-                        a.save_settings();
-                        let message = if enabled { "Input diagnostics enabled. Events will be logged without recording typed text." } else { "Input diagnostics disabled." };
-                        let _ = SetWindowTextW(a.status, &HSTRING::from(message));
-                    });
+                    start_diagnostics();
+                    with(|a| { a.diagnostics = true; a.save_settings(); let _ = SetWindowTextW(a.status, w!("Logging started in a new diagnostics file.")); });
+                }
+                ID_STOP_DIAGNOSTICS => {
+                    stop_diagnostics();
+                    with(|a| { a.diagnostics = false; a.save_settings(); let _ = SetWindowTextW(a.status, w!("Logging stopped. The session file is saved.")); });
                 }
                 ID_LOG_FILE => {
-                    let path = data_dir().join("diagnostics.log");
-                    let args = HSTRING::from(format!("/select,\"{}\"", path.display()));
-                    ShellExecuteW(hwnd, w!("open"), w!("explorer.exe"), &args, PCWSTR::null(), SW_SHOWNORMAL);
+                    ShellExecuteW(hwnd, w!("open"), &HSTRING::from(data_dir().as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
                 ID_FILE => {
                     with(|a| a.save_settings());
@@ -1699,8 +1724,9 @@ pub fn run() -> Result<()> {
             SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             Ok(h)
         };
-        let diagnostics_box = control(w!("BUTTON"), "Enable input diagnostics (log keyboard events; no typed text)", BS_AUTOCHECKBOX, 588, 340, 16, ID_DIAGNOSTICS)?;
-        control(w!("BUTTON"), "Show log file", 0, 616, 140, 16, ID_LOG_FILE)?;
+        control(w!("BUTTON"), "Start logging (new file)", 0, 588, 140, 16, ID_DIAGNOSTICS)?;
+        control(w!("BUTTON"), "Stop logging", 0, 588, 140, 164, ID_STOP_DIAGNOSTICS)?;
+        control(w!("BUTTON"), "Open logs folder", 0, 616, 140, 16, ID_LOG_FILE)?;
         let mut boxes = [HWND::default(); 9];
         for (i, (_, label)) in CHECKS.iter().enumerate() {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
@@ -1777,7 +1803,6 @@ pub fn run() -> Result<()> {
             since: Instant::now(),
             profile: Profile::open(profile::data_dir()),
             diagnostics: false,
-            diagnostics_box,
             exclude: Vec::new(),
             window,
             popup,
@@ -1788,6 +1813,7 @@ pub fn run() -> Result<()> {
             excluded_now: true,
         };
         app.load_settings();
+        if app.diagnostics { start_diagnostics(); }
         app.save_settings();
         let _ = SetWindowTextW(status, &HSTRING::from(status_text(&app.dict)));
         APP.with(|a| *a.borrow_mut() = Some(app));
