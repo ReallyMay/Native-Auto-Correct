@@ -1016,7 +1016,7 @@ mod tests {
         // not a request to roll back the earlier suggestion.
         assert_eq!(e.on_char('x', &d), Action::Pass);
         assert_eq!(e.on_backspace(), Action::Pass);
-        assert_eq!(e.current_word(), "Wholesome");
+        assert_eq!(e.text, "Wholesome ");
     }
 
     #[test]
