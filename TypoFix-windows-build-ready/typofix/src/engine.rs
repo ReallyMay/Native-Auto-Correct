@@ -741,6 +741,22 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_trailing_spaces_do_not_create_double_spacing() {
+        let d = Dictionary::new("buisness -> business \\nphrase->two words \\n", "");
+        assert_eq!(d.fix("buisness"), Some("business"));
+        assert_eq!(d.fix("phrase"), Some("two words"));
+
+        let mut e = Engine::default();
+        for c in "buisness".chars() {
+            assert_eq!(e.on_char(c, &d), Action::Pass);
+        }
+        assert_eq!(
+            e.on_char(' ', &d),
+            replace("buisness".chars().count(), "Business ".into())
+        );
+    }
+
+    #[test]
     fn rejected_corrections_are_reported_for_persistent_learning() {
         let mut e = Engine::default();
         let d = dict();
