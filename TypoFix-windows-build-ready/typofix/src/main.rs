@@ -2,6 +2,9 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod engine;
+mod profile;
+mod emoji;
+mod layout;
 #[cfg(windows)]
 mod focus;
 #[cfg(windows)]
