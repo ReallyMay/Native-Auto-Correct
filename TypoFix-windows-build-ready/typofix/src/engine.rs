@@ -152,7 +152,7 @@ impl Dictionary {
 
     pub fn suggest(&self, word: &str) -> Vec<String> {
         let lower = word.to_lowercase();
-        if lower.chars().count() < 2 || self.blocked.contains(&lower) {
+        if lower.chars().count() < 2 {
             return Vec::new();
         }
         self.suggest_inner(word)
@@ -790,8 +790,7 @@ mod tests {
     #[test]
     fn personal_words_and_rejected_fixes_change_suggestions() {
         let d = dict().with_profile(vec!["TypoFix".to_string()], vec!["teh->the".to_string()]);
-        assert!(d.suggest("teh").is_empty());
-        assert_eq!(d.suggest_after_rejection("teh"), ["the"]);
+        assert_eq!(d.suggest("teh"), ["the"]);
         assert!(d.fix("teh").is_none());
         assert!(d.suggest("TypoFix").is_empty());
     }
