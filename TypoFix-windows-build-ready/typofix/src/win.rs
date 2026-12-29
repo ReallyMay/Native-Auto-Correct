@@ -314,9 +314,9 @@ impl App {
             let _ = SetWindowTextW(self.emoji_key_button, &HSTRING::from(emoji_label));
             let _ = SetWindowTextW(self.accept_button, &HSTRING::from(accept_label));
             if self.bindings_conflict() {
-                let _ = SetWindowTextW(self.status, w!("Warning: suggestion browsing and acceptance use the same shortcut. Change one binding to avoid conflicts."));
+                let _ = SetWindowTextW(self.status, w!("Warning: browsing and acceptance use the same shortcut. Change one binding."));
             } else {
-                let _ = SetWindowTextW(self.status, w!("Suggestion browsing and acceptance shortcuts are distinct."));
+                let _ = SetWindowTextW(self.status, w!(""));
             }
         }
     }
