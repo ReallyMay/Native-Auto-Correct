@@ -186,7 +186,7 @@ fn performance_sample(previous: &mut Option<(u64, u64)>) -> Option<String> {
             process,
             &mut memory as *mut _ as *mut windows::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS,
             std::mem::size_of_val(&memory) as u32,
-        ).is_ok();
+        ).as_bool();
 
         let mut handles = 0u32;
         let handles_ok = GetProcessHandleCount(process, &mut handles).is_ok();
