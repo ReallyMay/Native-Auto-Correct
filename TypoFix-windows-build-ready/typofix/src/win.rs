@@ -495,9 +495,12 @@ impl App {
         let modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.modifier));
         let emoji_modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.emoji_modifier));
         let accept_modifier_ok = (0..3).all(|m| held_mods[m] == (m == self.accept_modifier));
-        let is_pick = (vk.0 == self.accept_key && self.accept_key != TAP && modifier_ok)
+        // The browsing and acceptance bindings share a modifier family: either
+        // configured suggestion modifier may accompany either suggestion key.
+        let suggestion_modifier_ok = modifier_ok || accept_modifier_ok;
+        let is_pick = (vk.0 == self.accept_key && self.accept_key != TAP && suggestion_modifier_ok)
             || (vk.0 == self.emoji_accept_key && emoji_modifier_ok)
-            || (vk.0 == self.accept_accept_key && accept_modifier_ok);
+            || (vk.0 == self.accept_accept_key && suggestion_modifier_ok);
         if is_pick {
             // Preserve the virtual key: replaying its Unicode character would type
             // the shortcut into the word instead of selecting the next suggestion.
@@ -580,7 +583,11 @@ impl App {
         let modifier_ok = (0..3).all(|m| pressed[m] == (m == self.modifier));
         let emoji_modifier_ok = (0..3).all(|m| pressed[m] == (m == self.emoji_modifier));
         let accept_modifier_ok = (0..3).all(|m| pressed[m] == (m == self.accept_modifier));
-        if vk.0 == self.accept_accept_key && (accept_modifier_ok || replay_pick) {
+        // Treat the two suggestion modifiers as interchangeable. This permits,
+        // for example, Shift+Enter when Shift is the browsing modifier and
+        // acceptance is configured with no modifier (or a different one).
+        let suggestion_modifier_ok = modifier_ok || accept_modifier_ok;
+        if vk.0 == self.accept_accept_key && (suggestion_modifier_ok || replay_pick) {
             if let Some(i) = self.highlighted {
                 if let Some(action) = self.choose(i) {
                     self.release = true;
@@ -598,7 +605,7 @@ impl App {
         }
         let number = if is_number(self.accept_key) { (vk.0 as usize).checked_sub('1' as usize).filter(|&n| n < 3) } else { None };
         let wanted = number.or((self.accept_key != TAP && vk.0 == self.accept_key).then_some(0));
-        if let Some(n) = wanted.filter(|_| modifier_ok || replay_pick) {
+        if let Some(n) = wanted.filter(|_| suggestion_modifier_ok || replay_pick) {
             if let Some(a) = self.choose(n) {
                 self.release = true;
                 return (a, true);
