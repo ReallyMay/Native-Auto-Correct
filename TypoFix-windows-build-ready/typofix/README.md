@@ -25,7 +25,7 @@ save the list as `typos.txt`, and put it in the data folder (**Open data folder*
   Obvious questions ("how are you") get a question mark instead. It does not add commas.
 
 ## Also
-- Settings has sliders for the suggestion box's size and shared word/emoji opacity, plus automatic / above-caret / below-caret placement.
+- Settings has separate word-suggestion and emoji opacity sliders, a size slider, and automatic / above-caret / below-caret placement.
 - "its", "were", "well", "ill" and similar are never changed automatically. The box offers
   "it's", "we're" and so on, also just after you press space: click it or tap Shift.
 - Unknown words are matched with up to 1 slip (3 letters or fewer), 2 (4 to 6) or 3 (7 or more).
@@ -75,7 +75,7 @@ Use **Personal dictionary** to open the in-app manager. Add or remove words, or 
 Use **Edit excluded apps** for the in-app executable list. Add or remove entries such as `game.exe`, or import/export a newline-separated list. Excluded executable names are stored in `excluded_apps.txt`; TypoFix also keeps the settings copy for compatibility with older installations.
 
 ### Emoji suggestions and display
-Typing supported keywords such as `heart`, `love`, `fire`, `laugh`, or `rocket` can add offline emoji suggestions to the caret popup. Use the separate **Emoji shortcut** setting to choose its modifier and key; the default is Shift+Space. The suggestion/emoji opacity slider controls the popup, and **Popup position** can be Automatic, Above caret, or Below caret.
+Typing supported keywords such as `heart`, `love`, `fire`, `laugh`, or `rocket` can add offline emoji suggestions to the caret popup. Use the separate **Emoji shortcut** setting to choose its modifier and key; the default is Shift+Space. Separate word-suggestion and emoji opacity sliders control the popup; **Popup position** can be Automatic, Above caret, or Below caret.
 
 ### Statistics and backup
 **You Suck at Typing** opens tabs for overview counters, rejected corrections, and personal vocabulary. Statistics are stored locally. **Backup / Restore** saves or restores settings, personal vocabulary, exclusions, rejected corrections, and statistics in the TypoFix data folder.
