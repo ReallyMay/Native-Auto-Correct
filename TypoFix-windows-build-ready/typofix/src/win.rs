@@ -38,7 +38,7 @@ const ID_STATS: usize = 106;
 const ID_BACKUP: usize = 107;
 const HEIGHT: i32 = 40; // suggestion bar, before DPI scaling
 // settings key, label, lowest, highest
-const SLIDERS: [(&str, &str, i32, i32); 2] = [("box_size", "Box size", 80, 170), ("box_opacity", "Box opacity", 50, 100)];
+const SLIDERS: [(&str, &str, i32, i32); 2] = [("box_size", "Box size", 80, 170), ("box_opacity", "Suggestion / emoji opacity", 50, 100)];
 const ID_MODIFIER: usize = 30;
 const ID_KEY: usize = 31;
 const CB_ADD: u32 = 0x143;
@@ -1086,7 +1086,7 @@ pub fn run() -> Result<()> {
             tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
             SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
         }
-        control(w!("STATIC"), "Pick a word", 0, 292, 90, 16, 0)?;
+        control(w!("STATIC"), "Pick word / emoji", 0, 292, 90, 16, 0)?;
         // CBS_DROPDOWNLIST; a combo box's height includes its open list
         let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(288), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
         SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
