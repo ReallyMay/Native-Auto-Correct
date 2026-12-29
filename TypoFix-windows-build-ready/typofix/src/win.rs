@@ -210,8 +210,10 @@ fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
             let mut file: Option<std::fs::File> = None;
             let mut performance_file: Option<std::fs::File> = None;
             let mut previous_cpu: Option<(u64, u64)> = None;
+            let mut next_sample = Instant::now() + Duration::from_secs(5);
             loop {
-                match rx.recv_timeout(Duration::from_secs(5)) {
+                let wait = next_sample.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
                     Ok(message) => match message {
                         DiagnosticMessage::Start(path) => {
                             if let Some(mut previous) = file.take() { let _ = previous.flush(); }
@@ -242,6 +244,7 @@ fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
                                 let _ = writeln!(active, "{sample}");
                             }
                         }
+                        next_sample = Instant::now() + Duration::from_secs(5);
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
