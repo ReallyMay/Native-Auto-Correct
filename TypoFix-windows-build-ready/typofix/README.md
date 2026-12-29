@@ -69,7 +69,7 @@ The downloaded typo list is from Wikipedia (CC BY-SA 4.0).
 - Popup placement remains bounded to the active monitor work area and uses the foreground monitor DPI; the process requests per-monitor-v2 DPI awareness.
 
 ### Personal dictionary and learning
-Use **Personal dictionary** to open the in-app manager. Add or remove words, or import/export a newline-separated word list. Backspace immediately after an automatic correction rejects that correction; TypoFix records the rejected typo/replacement pair locally and stops repeating that automatic correction. The manager and backup/restore controls operate on the files in `%APPDATA%\\TypoFix`.
+Use **Personal dictionary** to open the in-app manager. Add or remove words, or import/export a newline-separated word list. Backspace immediately after an automatic correction rejects it; TypoFix records the rejected typo/replacement pair and stops repeating it. By default, the original word is also added to the Personal Dictionary, so future typing preserves it. Turn this behavior off with **Learn words when I reject a correction** in Settings; rejected-correction avoidance remains active either way. The manager and backup/restore controls operate on the files in `%APPDATA%\\TypoFix`.
 
 ### Excluded applications
 Use **Edit excluded apps** for the in-app executable list. Add or remove entries such as `game.exe`, or import/export a newline-separated list. Excluded executable names are stored in `excluded_apps.txt`; TypoFix also keeps the settings copy for compatibility with older installations.
