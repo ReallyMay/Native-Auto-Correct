@@ -214,30 +214,41 @@ fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
             loop {
                 let wait = next_sample.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(wait) {
-                    Ok(message) => match message {
-                        DiagnosticMessage::Start(path) => {
-                            if let Some(mut previous) = file.take() { let _ = previous.flush(); }
-                            file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
-                        }
-                        DiagnosticMessage::Line(line) => {
-                            if let Some(active) = file.as_mut() { let _ = writeln!(active, "{line}"); }
-                        }
-                        DiagnosticMessage::Stop => {
-                            if let Some(mut active) = file.take() { let _ = active.flush(); }
-                        }
-                        DiagnosticMessage::PerformanceStart(path) => {
-                            if let Some(mut previous) = performance_file.take() { let _ = previous.flush(); }
-                            performance_file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
-                            previous_cpu = None;
-                            if let Some(active) = performance_file.as_mut() {
-                                let _ = writeln!(active, "# timestamp_ms cpu_percent working_set_mb private_bytes_mb page_faults handles");
+                    Ok(message) => {
+                        match message {
+                            DiagnosticMessage::Start(path) => {
+                                if let Some(mut previous) = file.take() { let _ = previous.flush(); }
+                                file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
+                            }
+                            DiagnosticMessage::Line(line) => {
+                                if let Some(active) = file.as_mut() { let _ = writeln!(active, "{line}"); }
+                            }
+                            DiagnosticMessage::Stop => {
+                                if let Some(mut active) = file.take() { let _ = active.flush(); }
+                            }
+                            DiagnosticMessage::PerformanceStart(path) => {
+                                if let Some(mut previous) = performance_file.take() { let _ = previous.flush(); }
+                                performance_file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
+                                previous_cpu = None;
+                                next_sample = Instant::now() + Duration::from_secs(5);
+                                if let Some(active) = performance_file.as_mut() {
+                                    let _ = writeln!(active, "# timestamp_ms cpu_percent working_set_mb private_bytes_mb page_faults handles");
+                                }
+                            }
+                            DiagnosticMessage::PerformanceStop => {
+                                if let Some(mut active) = performance_file.take() { let _ = active.flush(); }
+                                previous_cpu = None;
                             }
                         }
-                        DiagnosticMessage::PerformanceStop => {
-                            if let Some(mut active) = performance_file.take() { let _ = active.flush(); }
-                            previous_cpu = None;
+                        if Instant::now() >= next_sample {
+                            if let Some(active) = performance_file.as_mut() {
+                                if let Some(sample) = performance_sample(&mut previous_cpu) {
+                                    let _ = writeln!(active, "{sample}");
+                                }
+                            }
+                            next_sample = Instant::now() + Duration::from_secs(5);
                         }
-                    },
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(active) = performance_file.as_mut() {
                             if let Some(sample) = performance_sample(&mut previous_cpu) {
