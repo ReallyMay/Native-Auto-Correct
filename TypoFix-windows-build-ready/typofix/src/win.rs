@@ -1692,8 +1692,8 @@ pub fn run() -> Result<()> {
             SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             Ok(h)
         };
-        let diagnostics_box = control(w!("BUTTON"), "Enable input diagnostics (log keyboard events; no typed text)", BS_AUTOCHECKBOX, 12, 588, 330, 24, ID_DIAGNOSTICS)?;
-        control(w!("BUTTON"), "Show log file", 0, 350, 588, 140, 24, ID_LOG_FILE)?;
+        let diagnostics_box = control(w!("BUTTON"), "Enable input diagnostics (log keyboard events; no typed text)", BS_AUTOCHECKBOX, 588, 340, 16, ID_DIAGNOSTICS)?;
+        control(w!("BUTTON"), "Show log file", 0, 616, 140, 16, ID_LOG_FILE)?;
         let mut boxes = [HWND::default(); 9];
         for (i, (_, label)) in CHECKS.iter().enumerate() {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
@@ -1734,9 +1734,9 @@ pub fn run() -> Result<()> {
         control(w!("BUTTON"), "Edit excluded apps", 0, 528, 140, 164, ID_EXCLUSIONS)?;
         control(w!("BUTTON"), "You Suck at Typing", 0, 558, 140, 16, ID_STATS)?;
         control(w!("BUTTON"), "Backup / Restore", 0, 558, 140, 164, ID_BACKUP)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 588, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 610, 346, 16, 0)?;
-        let status = control(w!("STATIC"), "", 0, 640, 346, 16, 0)?;
+        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 644, 346, 16, 0)?;
+        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 666, 346, 16, 0)?;
+        let status = control(w!("STATIC"), "", 0, 694, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
