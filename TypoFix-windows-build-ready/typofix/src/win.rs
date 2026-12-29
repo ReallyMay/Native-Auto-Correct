@@ -7,8 +7,12 @@ use crate::layout;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::io::Write;
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::time::{Duration, Instant};
 use windows::core::{w, Result, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -135,6 +139,35 @@ struct App {
     swallowed_keys: HashSet<u16>, // keydowns consumed by TypoFix; consume their matching keyups too
     since: Instant,
     profile: Profile,
+}
+
+// Opt-in diagnostics are written off the keyboard-hook thread. Only virtual-key codes,
+// event types and replacement lengths are recorded; typed text is never logged.
+static DIAGNOSTICS: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+
+fn diagnostic(event: impl Into<String>) {
+    if std::env::var_os("TYPOFIX_DIAGNOSTICS").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return;
+    }
+    let sender = DIAGNOSTICS.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<String>(512);
+        thread::Builder::new().name("typofix-diagnostics".into()).spawn(move || {
+            let path = data_dir().join("diagnostics.log");
+            while let Ok(line) = rx.recv() {
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        }).ok()?;
+        Some(tx)
+    });
+    if let Some(sender) = sender {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let line = format!("{stamp} {}", event.into());
+        match sender.try_send(line) {
+            Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
 }
 
 // Kept apart from `App` so painting never depends on it being free.
@@ -431,7 +464,8 @@ impl App {
     /// A key pressed while a correction is still arriving would land in the middle
     /// of it, so hold it back and queue it again behind the correction.
     fn defer(&mut self, k: &KBDLLHOOKSTRUCT) -> Option<Vec<INPUT>> {
-        if self.since.elapsed() > Duration::from_millis(500) {
+        if self.since.elapsed() > Duration::from_millis(500) && (self.in_flight != 0 || self.replays != 0) {
+            diagnostic(format!("watchdog_reset in_flight={} replays={}", self.in_flight, self.replays));
             (self.in_flight, self.replays) = (0, 0); // Windows dropped something
         }
         let replayed = k.dwExtraInfo == REPLAY || k.dwExtraInfo == REPLAY_PICK;
@@ -811,18 +845,25 @@ fn send(action: Action, release: bool) {
     if enter {
         tap(VK_RETURN, 0, KEYBD_EVENT_FLAGS(0));
     }
-    // 0xE8 is an unused key code; our hook swallows it
-    inputs.push(input(VIRTUAL_KEY(0xE8), 0, KEYEVENTF_KEYUP, DONE));
     with(|a| {
         a.in_flight += 1;
         a.since = Instant::now();
     });
-    inject(&inputs);
+    let result = inject(&inputs);
+    diagnostic(format!("replacement back={back} utf16_units={} events_sent={}/{}", text.encode_utf16().count(), result.0, result.1));
+
+    // Keep completion separate from the replacement batch. If SendInput rejects
+    // the tail of a batch, the completion marker still gets its own attempt so
+    // queued physical input is not held until the 500 ms watchdog expires.
+    let completion = [input(VIRTUAL_KEY(0xE8), 0, KEYEVENTF_KEYUP, DONE)];
+    if inject(&completion).0 == 0 {
+        with(|a| a.in_flight = a.in_flight.saturating_sub(1));
+        diagnostic("completion_marker_failed; in_flight_recovered_locally".to_string());
+    }
 }
 
-fn inject(inputs: &[INPUT]) {
-    // SendInput reports how many events it accepted. Retry only the unsent tail so
-    // a short write cannot leave a half-deleted word or a partially typed fix.
+/// Returns (events accepted, total events). Retries only the unsent tail.
+fn inject(inputs: &[INPUT]) -> (usize, usize) {
     let mut offset = 0;
     while offset < inputs.len() {
         let sent = unsafe {
@@ -833,12 +874,16 @@ fn inject(inputs: &[INPUT]) {
         }
         offset += sent;
     }
+    (offset, inputs.len())
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 {
         let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
         let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
+        if k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY && k.dwExtraInfo != REPLAY_PICK && k.dwExtraInfo != DONE {
+            diagnostic(format!("physical_{} vk={} scan={} flags={}", if down { "down" } else { "up" }, k.vkCode, k.scanCode, k.flags.0));
+        }
         if k.dwExtraInfo == DONE {
             with(|a| a.in_flight = a.in_flight.saturating_sub(1));
             return LRESULT(1);
@@ -881,6 +926,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         if down && k.dwExtraInfo != OURS {
             // injections happen outside the borrow
             if let Some(Some(again)) = with(|a| a.defer(k)) {
+                diagnostic(format!("deferred_key vk={} replay_events={}", vk.0, again.len()));
                 // The physical keydown was consumed while it was queued. Consume
                 // its matching keyup too; otherwise the target sees an orphan release.
                 with(|a| { a.swallowed_keys.insert(vk.0); });
