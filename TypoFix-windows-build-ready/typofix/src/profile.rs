@@ -139,6 +139,11 @@ fn read_stats(path: &Path) -> Stats {
     s
 }
 
+/// Per-user TypoFix data directory.
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("TypoFix")
+}
+
 fn atomic_write(path: &Path, body: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
     let tmp = path.with_extension("tmp");
