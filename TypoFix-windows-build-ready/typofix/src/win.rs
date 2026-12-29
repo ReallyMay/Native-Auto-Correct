@@ -42,6 +42,8 @@ const ID_PERSONAL: usize = 104;
 const ID_EXCLUSIONS: usize = 105;
 const ID_STATS: usize = 106;
 const ID_BACKUP: usize = 107;
+const ID_LOG_FILE: usize = 108;
+const ID_DIAGNOSTICS: usize = 109;
 const ID_MANAGER_ENTRY: usize = 201;
 const ID_MANAGER_PATH: usize = 202;
 const ID_MANAGER_LIST: usize = 203;
@@ -139,14 +141,17 @@ struct App {
     swallowed_keys: HashSet<u16>, // keydowns consumed by TypoFix; consume their matching keyups too
     since: Instant,
     profile: Profile,
+    diagnostics: bool,
+    diagnostics_box: HWND,
 }
 
 // Opt-in diagnostics are written off the keyboard-hook thread. Only virtual-key codes,
 // event types and replacement lengths are recorded; typed text is never logged.
 static DIAGNOSTICS: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+static DIAGNOSTICS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn diagnostic(event: impl Into<String>) {
-    if std::env::var_os("TYPOFIX_DIAGNOSTICS").as_deref() != Some(std::ffi::OsStr::new("1")) {
+    if !DIAGNOSTICS_ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let sender = DIAGNOSTICS.get_or_init(|| {
@@ -239,8 +244,11 @@ impl App {
     fn load_settings(&mut self) {
         let text = std::fs::read_to_string(data_dir().join("settings.ini")).unwrap_or_default();
         let mut exclude = DEFAULT_EXCLUDE.to_string();
+        self.diagnostics = false;
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
-            if k.trim() == "exclude" {
+            if k.trim() == "diagnostics" {
+                self.diagnostics = v.trim() == "1";
+            } else if k.trim() == "exclude" {
                 exclude = v.to_string();
             } else if let Some(i) = CHECKS.iter().position(|c| c.0 == k.trim()) {
                 self.checks[i] = v.trim() == "1";
@@ -301,6 +309,7 @@ impl App {
         out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
         out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
         out += &format!("suggest_accept_mod={}\nsuggest_accept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
+        out += &format!("diagnostics={}\n", u8::from(self.diagnostics));
         out += &format!("exclude={}\n", self.exclude.join(","));
         let dir = data_dir();
         let _ = std::fs::write(dir.join("settings.ini"), out);
@@ -329,6 +338,8 @@ impl App {
         for (i, t) in self.tracks.iter().enumerate() {
             unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
         }
+        DIAGNOSTICS_ENABLED.store(self.diagnostics, Ordering::Relaxed);
+        unsafe { SendMessageW(self.diagnostics_box, BM_SETCHECK, WPARAM(usize::from(self.diagnostics)), LPARAM(0)); }
         self.style_popup();
         // a bare key needs to be something; Tab is the usual choice
         if self.modifier == NO_MODIFIER && self.accept_key == TAP {
@@ -1507,6 +1518,21 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         let _ = PostMessageW(HWND(target as *mut _), WM_DOWNLOADED, WPARAM(usize::from(ok)), LPARAM(0));
                     });
                 }
+                ID_DIAGNOSTICS => {
+                    let enabled = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                    with(|a| {
+                        a.diagnostics = enabled;
+                        a.apply();
+                        a.save_settings();
+                        let message = if enabled { "Input diagnostics enabled. Events will be logged without recording typed text." } else { "Input diagnostics disabled." };
+                        let _ = SetWindowTextW(a.status, &HSTRING::from(message));
+                    });
+                }
+                ID_LOG_FILE => {
+                    let path = data_dir().join("diagnostics.log");
+                    let args = HSTRING::from(format!("/select,\"{}\"", path.display()));
+                    ShellExecuteW(hwnd, w!("open"), w!("explorer.exe"), &args, PCWSTR::null(), SW_SHOWNORMAL);
+                }
                 ID_FILE => {
                     with(|a| a.save_settings());
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(data_dir().as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
@@ -1666,6 +1692,8 @@ pub fn run() -> Result<()> {
             SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             Ok(h)
         };
+        let diagnostics_box = control(w!("BUTTON"), "Enable input diagnostics (log keyboard events; no typed text)", BS_AUTOCHECKBOX, 12, 588, 330, 24, ID_DIAGNOSTICS)?;
+        control(w!("BUTTON"), "Show log file", 0, 350, 588, 140, 24, ID_LOG_FILE)?;
         let mut boxes = [HWND::default(); 9];
         for (i, (_, label)) in CHECKS.iter().enumerate() {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
@@ -1741,6 +1769,8 @@ pub fn run() -> Result<()> {
             swallowed_keys: HashSet::new(),
             since: Instant::now(),
             profile: Profile::open(profile::data_dir()),
+            diagnostics: false,
+            diagnostics_box,
             exclude: Vec::new(),
             window,
             popup,
