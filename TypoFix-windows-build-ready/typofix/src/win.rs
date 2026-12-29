@@ -147,28 +147,103 @@ struct App {
 
 // Opt-in diagnostics are written off the keyboard-hook thread. Only virtual-key codes,
 // event types and replacement lengths are recorded; typed text is never logged.
-enum DiagnosticMessage { Start(PathBuf), Line(String), Stop }
+enum DiagnosticMessage { Start(PathBuf), Line(String), Stop, PerformanceStart(PathBuf), PerformanceStop }
 
 static DIAGNOSTICS: OnceLock<Option<SyncSender<DiagnosticMessage>>> = OnceLock::new();
 static DIAGNOSTICS_ENABLED: AtomicBool = AtomicBool::new(false);
+
+fn filetime_value(value: FILETIME) -> u64 {
+    ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
+}
+
+// Samples are intentionally taken on the diagnostics worker, never on the keyboard hook.
+// CPU is normalized to total machine capacity (100% = all logical processors fully busy).
+fn performance_sample(previous: &mut Option<(u64, u64)>) -> Option<String> {
+    unsafe {
+        let process = GetCurrentProcess();
+        let mut created = FILETIME::default();
+        let mut exited = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user).ok()?;
+
+        let mut idle = FILETIME::default();
+        let mut system_kernel = FILETIME::default();
+        let mut system_user = FILETIME::default();
+        GetSystemTimes(Some(&mut idle), Some(&mut system_kernel), Some(&mut system_user)).ok()?;
+
+        let process_total = filetime_value(kernel).saturating_add(filetime_value(user));
+        let system_total = filetime_value(system_kernel).saturating_add(filetime_value(system_user));
+        let cpu = previous.take().and_then(|(old_process, old_system)| {
+            let process_delta = process_total.saturating_sub(old_process);
+            let system_delta = system_total.saturating_sub(old_system);
+            (system_delta > 0).then_some(process_delta as f64 * 100.0 / system_delta as f64)
+        });
+        *previous = Some((process_total, system_total));
+
+        let mut memory = windows::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS_EX::default();
+        let memory_ok = windows::Win32::System::ProcessStatus::K32GetProcessMemoryInfo(
+            process,
+            &mut memory as *mut _ as *mut windows::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS,
+            std::mem::size_of_val(&memory) as u32,
+        ).is_ok();
+
+        let mut handles = 0u32;
+        let handles_ok = GetProcessHandleCount(process, &mut handles).is_ok();
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+
+        Some(format!(
+            "{stamp} cpu_percent={} working_set_mb={} private_bytes_mb={} page_faults={} handles={}",
+            cpu.map(|v| format!("{v:.2}")).unwrap_or_else(|| "warming_up".into()),
+            if memory_ok { format!("{:.2}", memory.WorkingSetSize as f64 / 1_048_576.0) } else { "unavailable".into() },
+            if memory_ok { format!("{:.2}", memory.PrivateUsage as f64 / 1_048_576.0) } else { "unavailable".into() },
+            if memory_ok { memory.PageFaultCount.to_string() } else { "unavailable".into() },
+            if handles_ok { handles.to_string() } else { "unavailable".into() },
+        ))
+    }
+}
 
 fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
     DIAGNOSTICS.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<DiagnosticMessage>(512);
         thread::Builder::new().name("typofix-diagnostics".into()).spawn(move || {
             let mut file: Option<std::fs::File> = None;
-            while let Ok(message) = rx.recv() {
-                match message {
-                    DiagnosticMessage::Start(path) => {
-                        if let Some(mut previous) = file.take() { let _ = previous.flush(); }
-                        file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
+            let mut performance_file: Option<std::fs::File> = None;
+            let mut previous_cpu: Option<(u64, u64)> = None;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(message) => match message {
+                        DiagnosticMessage::Start(path) => {
+                            if let Some(mut previous) = file.take() { let _ = previous.flush(); }
+                            file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
+                        }
+                        DiagnosticMessage::Line(line) => {
+                            if let Some(active) = file.as_mut() { let _ = writeln!(active, "{line}"); }
+                        }
+                        DiagnosticMessage::Stop => {
+                            if let Some(mut active) = file.take() { let _ = active.flush(); }
+                        }
+                        DiagnosticMessage::PerformanceStart(path) => {
+                            if let Some(mut previous) = performance_file.take() { let _ = previous.flush(); }
+                            performance_file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).ok();
+                            previous_cpu = None;
+                            if let Some(active) = performance_file.as_mut() {
+                                let _ = writeln!(active, "# timestamp_ms cpu_percent working_set_mb private_bytes_mb page_faults handles");
+                            }
+                        }
+                        DiagnosticMessage::PerformanceStop => {
+                            if let Some(mut active) = performance_file.take() { let _ = active.flush(); }
+                            previous_cpu = None;
+                        }
+                    },
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(active) = performance_file.as_mut() {
+                            if let Some(sample) = performance_sample(&mut previous_cpu) {
+                                let _ = writeln!(active, "{sample}");
+                            }
+                        }
                     }
-                    DiagnosticMessage::Line(line) => {
-                        if let Some(active) = file.as_mut() { let _ = writeln!(active, "{line}"); }
-                    }
-                    DiagnosticMessage::Stop => {
-                        if let Some(mut active) = file.take() { let _ = active.flush(); }
-                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         }).ok()?;
@@ -179,20 +254,32 @@ fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
 fn start_diagnostics() {
     let Some(sender) = diagnostics_sender() else { return; };
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    let mut path = data_dir().join(format!("diagnostics-{stamp}-{}.log", std::process::id()));
+    let pid = std::process::id();
+    let mut path = data_dir().join(format!("diagnostics-{stamp}-{pid}.log"));
     let mut suffix = 1u32;
     while path.exists() {
-        path = data_dir().join(format!("diagnostics-{stamp}-{}-{suffix}.log", std::process::id()));
+        path = data_dir().join(format!("diagnostics-{stamp}-{pid}-{suffix}.log"));
         suffix += 1;
     }
-    if sender.send(DiagnosticMessage::Start(path)).is_ok() {
+    let mut performance_path = data_dir().join(format!("performance-{stamp}-{pid}.log"));
+    suffix = 1;
+    while performance_path.exists() {
+        performance_path = data_dir().join(format!("performance-{stamp}-{pid}-{suffix}.log"));
+        suffix += 1;
+    }
+    if sender.send(DiagnosticMessage::Start(path)).is_ok()
+        && sender.send(DiagnosticMessage::PerformanceStart(performance_path)).is_ok()
+    {
         DIAGNOSTICS_ENABLED.store(true, Ordering::Relaxed);
     }
 }
 
 fn stop_diagnostics() {
     DIAGNOSTICS_ENABLED.store(false, Ordering::Relaxed);
-    if let Some(sender) = diagnostics_sender() { let _ = sender.send(DiagnosticMessage::Stop); }
+    if let Some(sender) = diagnostics_sender() {
+        let _ = sender.send(DiagnosticMessage::Stop);
+        let _ = sender.send(DiagnosticMessage::PerformanceStop);
+    }
 }
 
 fn diagnostic(event: impl Into<String>) {
@@ -1556,11 +1643,11 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 }
                 ID_DIAGNOSTICS => {
                     start_diagnostics();
-                    with(|a| { a.diagnostics = true; a.save_settings(); let _ = SetWindowTextW(a.status, w!("Logging started in a new diagnostics file.")); });
+                    with(|a| { a.diagnostics = true; a.save_settings(); let _ = SetWindowTextW(a.status, w!("Input and performance logging started in separate files.")); });
                 }
                 ID_STOP_DIAGNOSTICS => {
                     stop_diagnostics();
-                    with(|a| { a.diagnostics = false; a.save_settings(); let _ = SetWindowTextW(a.status, w!("Logging stopped. The session file is saved.")); });
+                    with(|a| { a.diagnostics = false; a.save_settings(); let _ = SetWindowTextW(a.status, w!("Input and performance logs saved for this session.")); });
                 }
                 ID_LOG_FILE => {
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(data_dir().as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
