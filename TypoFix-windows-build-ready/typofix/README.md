@@ -18,14 +18,14 @@ save the list as `typos.txt`, and put it in the data folder (**Open data folder*
   Backspace right away undoes it.
 - For a word it does not know, space applies the highlighted (first) suggestion.
   Backspace right away puts your word back. Turn this off in settings if it guesses too much.
-- Shows up to 3 suggestions above the cursor or chat box. Click one or tap Shift (see below).
+- Shows word and emoji suggestions near the caret. Click one or use the configured word or emoji shortcut.
   Words with several possible fixes are only suggested, never replaced.
-- Double space types a period. Capitalizes sentences and "I".
+- Double space confirms a correction that was just applied; otherwise it types a period. Capitalizes sentences and "I".
   Adds a period when you send a message of two or more words.
   Obvious questions ("how are you") get a question mark instead. It does not add commas.
 
 ## Also
-- Settings has sliders for the suggestion box's size and opacity.
+- Settings has sliders for the suggestion box's size and shared word/emoji opacity, plus automatic / above-caret / below-caret placement.
 - "its", "were", "well", "ill" and similar are never changed automatically. The box offers
   "it's", "we're" and so on, also just after you press space: click it or tap Shift.
 - Unknown words are matched with up to 1 slip (3 letters or fewer), 2 (4 to 6) or 3 (7 or more).
