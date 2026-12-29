@@ -988,7 +988,8 @@ mod tests {
     fn slang_is_left_alone() {
         let d = full();
         for w in SLANG.split_whitespace() {
-            assert!(d.typos.contains_key(w) || d.guess(w).is_none(), "{w}");
+            assert!(d.fix(w).is_none(), "slang must never be auto-replaced: {w}");
+            assert!(d.guess(w).is_none(), "slang must not trigger unknown-word fallback: {w}");
         }
     }
 
