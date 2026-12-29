@@ -5,8 +5,8 @@ A small autocorrect for Windows 10/11 that works in the text box you are typing 
 ## Start
 1. Run `typofix.exe`. Windows SmartScreen may warn because the file is unsigned
    (More info > Run anyway). Antivirus tools can also flag apps that watch the keyboard.
-2. Click **Download typo list**. It fetches Wikipedia's "For machines" list.
-   Until then only about 20 common fixes work.
+2. TypoFix includes a bundled set of common typing and spelling corrections immediately.
+   Click **Download typo list** to add Wikipedia's larger machine-readable list.
 3. Close the window. The app stays in the tray (click the icon for settings, right-click to quit).
 
 If the download fails: open
@@ -18,6 +18,16 @@ save the list as `typos.txt`, and put it in the data folder (**Open data folder*
 TypoFix seeds a default exclusion list for popular PC games that use anti-cheat systems, including Fortnite, VALORANT, League of Legends, Counter-Strike 2, Call of Duty, Apex Legends, PUBG: Battlegrounds, Rainbow Six Siege, Escape from Tarkov, Destiny 2, Rust, DayZ, GTA V, Rocket League, and others. The list uses game executable names and is added once to the user's existing exclusions; it does not overwrite custom entries. Users can review or remove entries in the Excluded Apps manager.
 
 When an excluded game is the foreground application, TypoFix disables its keyboard hook and text automation. This is a precaution, not a guarantee against bans: anti-cheat policies vary and can change, and some games may prohibit third-party input tools regardless of whether they are active. Players should follow each game's current rules and keep TypoFix closed if uncertain.
+
+## Vocabulary and correction behavior
+
+TypoFix keeps different kinds of language separate:
+- **Curated typing typos** (typing_typos.txt) cover high-confidence keyboard slips, duplicated or missing letters, transpositions, and frequent spelling mistakes. These are available offline.
+- **Downloaded typo pairs** add the larger Wikipedia machine-readable misspelling list. Entries with multiple possible corrections remain suggestions rather than automatic replacements.
+- **Slang and informal language** (slang.txt) is treated as known vocabulary so abbreviations and conversational spellings are not treated as unknown-word mistakes.
+- **Grammar and real-word confusions** (for example, your/you're and their/there) are deliberately not blindly auto-corrected; the intended word depends on sentence meaning.
+
+The curated list is intentionally limited to reasonably high-confidence mistakes. A word being informal, uncommon, or absent from a dictionary is not by itself grounds for changing it.
 
 ## What it does
 - Fixes a misspelled word when you press space, punctuation or Enter.
@@ -65,7 +75,7 @@ Install Rust from https://rustup.rs, then run `cargo build --release` in this fo
 
 ## Data credits
 `dictionary.txt` comes from SCOWL (see `DICTIONARY-LICENSE.txt`); `contractions.txt` is generated from it and `wordfreq`.
-`words.txt` is derived from the `wordfreq` project (CC BY-SA 4.0).
+`words.txt` is derived from the `wordfreq` project (CC BY-SA 4.0). `typing_typos.txt` is a curated TypoFix list. `slang.txt` is a curated list of informal vocabulary protected from unknown-word correction.
 The downloaded typo list is from Wikipedia (CC BY-SA 4.0).
 
 
