@@ -742,7 +742,7 @@ mod tests {
 
     #[test]
     fn dictionary_trailing_spaces_do_not_create_double_spacing() {
-        let d = Dictionary::new("buisness -> business \\nphrase->two words \\n", "");
+        let d = Dictionary::new("buisness -> business \nphrase->two words \n", "");
         assert_eq!(d.fix("buisness"), Some("business"));
         assert_eq!(d.fix("phrase"), Some("two words"));
 
