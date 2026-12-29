@@ -814,7 +814,7 @@ fn set_native_autocorrect(disabled: bool) -> bool {
     unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
-            w!("Software\\\\Microsoft\\\\TabletTip\\\\1.7"),
+            w!("Software\\Microsoft\\TabletTip\\1.7"),
             w!("EnableAutocorrection"),
             REG_DWORD.0,
             Some((&value as *const u32).cast()),
