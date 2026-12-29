@@ -274,6 +274,18 @@ impl App {
         let _ = std::fs::write(dir.join("excluded_apps.txt"), format!("# One executable name per line, e.g. game.exe\n{}\n", self.exclude.join("\n")));
     }
 
+    fn bindings_conflict(&self) -> bool {
+        // Browsing is either a modifier tap (TAP) or a modifier+key chord.
+        // Acceptance is always a modifier+key chord. Warn only when both
+        // resolve to the same physical trigger.
+        if self.accept_key == TAP {
+            self.modifier == self.accept_modifier
+                && self.accept_accept_key == (match self.modifier { 0 => VK_SHIFT.0, 1 => VK_CONTROL.0, 2 => VK_MENU.0, _ => 0 })
+        } else {
+            self.modifier == self.accept_modifier && self.accept_key == self.accept_accept_key
+        }
+    }
+
     fn apply(&mut self) {
         let o = &mut self.engine.opts;
         [o.autocorrect, o.punctuation, o.capitalization, o.period_on_enter, o.fallback] =
@@ -301,6 +313,11 @@ impl App {
             let accept_label = if self.accept_capturing { "Press accept key".into() } else { key_name(self.accept_accept_key) };
             let _ = SetWindowTextW(self.emoji_key_button, &HSTRING::from(emoji_label));
             let _ = SetWindowTextW(self.accept_button, &HSTRING::from(accept_label));
+            if self.bindings_conflict() {
+                let _ = SetWindowTextW(self.status, w!("Warning: suggestion browsing and acceptance use the same shortcut. Change one binding to avoid conflicts."));
+            } else {
+                let _ = SetWindowTextW(self.status, w!("Suggestion browsing and acceptance shortcuts are distinct."));
+            }
         }
     }
 
