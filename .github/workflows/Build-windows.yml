@@ -10,22 +10,34 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Check out source
+      - name: Check out source package
         uses: actions/checkout@v4
+
+      - name: Extract TypoFix source archive
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "TypoFix-windows-build-ready.zip")) {
+            throw "Upload TypoFix-windows-build-ready.zip to the repository root first."
+          }
+          Expand-Archive -Path "TypoFix-windows-build-ready.zip" -DestinationPath "." -Force
+          if (-not (Test-Path "typofix/Cargo.toml")) {
+            throw "The archive must contain typofix/Cargo.toml."
+          }
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build release executable
+        working-directory: typofix
         run: cargo build --locked --release
 
       - name: Stage executable and dictionaries
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/release/typofix.exe dist/
-          Copy-Item dictionary.txt, words.txt, contractions.txt, slang.txt dist/
-          Copy-Item DICTIONARY-LICENSE.txt, README.md dist/
+          Copy-Item typofix/target/release/typofix.exe dist/
+          Copy-Item typofix/dictionary.txt, typofix/words.txt, typofix/contractions.txt, typofix/slang.txt dist/
+          Copy-Item typofix/DICTIONARY-LICENSE.txt, typofix/README.md dist/
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
