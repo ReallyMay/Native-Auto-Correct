@@ -2,6 +2,7 @@
 use crate::engine::{Action, Dictionary, Engine};
 use crate::focus;
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -114,6 +115,27 @@ fn load_dictionary() -> Dictionary {
     let personal = std::fs::read_to_string(data_dir().join("personal.txt")).unwrap_or_default();
     Dictionary::new(&format!("{typos}\n{personal}"), include_str!("../words.txt"))
         .with_language(include_str!("../contractions.txt"), include_str!("../dictionary.txt"))
+}
+
+fn load_rejected_words() -> Vec<String> {
+    std::fs::read_to_string(data_dir().join("rejected.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|word| !word.is_empty() && !word.starts_with('#'))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn remember_rejected_word(word: &str) {
+    let path = data_dir().join("rejected.txt");
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if existing.lines().any(|line| line.trim().eq_ignore_ascii_case(word)) {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{word}");
+    }
 }
 
 impl App {
@@ -361,7 +383,13 @@ impl App {
             self.engine.context(context);
         }
         let action = match vk {
-            VK_BACK => self.engine.on_backspace(),
+            VK_BACK => {
+                let action = self.engine.on_backspace();
+                if let Some(word) = self.engine.take_rejected() {
+                    remember_rejected_word(&word);
+                }
+                action
+            },
             VK_RETURN => {
                 let a = self.engine.on_enter(&self.dict, down(VK_SHIFT));
                 self.hide_popup();
@@ -1054,8 +1082,10 @@ pub fn run() -> Result<()> {
         control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 408, 346, 16, 0)?;
         let status = control(w!("STATIC"), "", 0, 438, 346, 16, 0)?;
 
+        let mut engine = Engine::default();
+        engine.load_ignored(load_rejected_words());
         let mut app = App {
-            engine: Engine::default(),
+            engine,
             dict: load_dictionary(),
             checks: [true, true, true, true, true, true, false],
             sliders: [100, 100],
