@@ -36,6 +36,18 @@ const ID_PERSONAL: usize = 104;
 const ID_EXCLUSIONS: usize = 105;
 const ID_STATS: usize = 106;
 const ID_BACKUP: usize = 107;
+const ID_MANAGER_ENTRY: usize = 201;
+const ID_MANAGER_PATH: usize = 202;
+const ID_MANAGER_LIST: usize = 203;
+const ID_MANAGER_ADD: usize = 204;
+const ID_MANAGER_REMOVE: usize = 205;
+const ID_MANAGER_IMPORT: usize = 206;
+const ID_MANAGER_EXPORT: usize = 207;
+const ID_MANAGER_CLOSE: usize = 208;
+const LB_RESETCONTENT: u32 = 0x0184;
+const LB_ADDSTRING: u32 = 0x0180;
+const LB_GETCURSEL: u32 = 0x0188;
+const LB_GETTEXT: u32 = 0x0189;
 const HEIGHT: i32 = 40; // suggestion bar, before DPI scaling
 // settings key, label, lowest, highest
 const SLIDERS: [(&str, &str, i32, i32); 2] = [("box_size", "Box size", 80, 170), ("box_opacity", "Suggestion / emoji opacity", 50, 100)];
@@ -102,6 +114,19 @@ struct Shown {
 }
 thread_local!(static SHOWN: RefCell<Shown> = RefCell::new(Shown::default()));
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManagerKind { PersonalWords, ExcludedApps }
+
+struct ManagerUi {
+    kind: ManagerKind,
+    window: HWND,
+    list: HWND,
+    entry: HWND,
+    path: HWND,
+}
+
+thread_local!(static MANAGER: RefCell<Option<ManagerUi>> = const { RefCell::new(None) });
 
 /// Returns `None` if the app is not ready or already borrowed (re-entrant message).
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -783,6 +808,172 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+
+fn manager_text(hwnd: HWND) -> String {
+    let mut buffer = [0u16; 1024];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..n.max(0) as usize]).trim().to_string()
+}
+
+fn manager_values(kind: ManagerKind) -> Vec<String> {
+    with(|a| match kind {
+        ManagerKind::PersonalWords => a.profile.personal_words.iter().cloned().collect(),
+        ManagerKind::ExcludedApps => a.exclude.clone(),
+    }).unwrap_or_default()
+}
+
+fn refresh_manager() {
+    let (kind, list) = MANAGER.with(|m| m.borrow().as_ref().map(|ui| (ui.kind, ui.list))).unwrap_or((ManagerKind::PersonalWords, HWND::default()));
+    if list.0.is_null() { return; }
+    unsafe { SendMessageW(list, LB_RESETCONTENT, WPARAM(0), LPARAM(0)); }
+    for value in manager_values(kind) {
+        let wide = HSTRING::from(value);
+        unsafe { SendMessageW(list, LB_ADDSTRING, WPARAM(0), LPARAM(wide.as_ptr() as isize)); }
+    }
+}
+
+fn open_manager(owner: HWND, kind: ManagerKind) {
+    unsafe {
+        if let Some(old) = MANAGER.with(|m| m.borrow().as_ref().map(|v| v.window)) {
+            let _ = DestroyWindow(old);
+        }
+        let instance: HINSTANCE = match GetModuleHandleW(None) { Ok(h) => h.into(), Err(_) => return };
+        let title = match kind {
+            ManagerKind::PersonalWords => "Personal Dictionary",
+            ManagerKind::ExcludedApps => "Excluded Applications",
+        };
+        let window = match CreateWindowExW(
+            WS_EX_DLGMODALFRAME, w!("TypoFixManager"), &HSTRING::from(title),
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            CW_USEDEFAULT, CW_USEDEFAULT, 590, 440, owner, None, instance, None
+        ) { Ok(h) => h, Err(_) => return };
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let control = |class: PCWSTR, text: &str, style: u32, x: i32, y: i32, width: i32, height: i32, id: usize| -> HWND {
+            let h = CreateWindowExW(
+                Default::default(), class, &HSTRING::from(text),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                x, y, width, height, window, HMENU(id as *mut _), instance, None
+            ).unwrap_or_default();
+            if !h.0.is_null() { SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1)); }
+            h
+        };
+        control(w!("STATIC"), if kind == ManagerKind::PersonalWords { "Word to add" } else { "Executable name (example: game.exe)" }, 0, 16, 14, 360, 22, 0);
+        let entry = control(w!("EDIT"), "", 0x00800000 | 0x00000080 | 0x00010000, 16, 40, 350, 26, ID_MANAGER_ENTRY);
+        control(w!("BUTTON"), "Add", 0, 376, 40, 80, 26, ID_MANAGER_ADD);
+        control(w!("BUTTON"), "Remove selected", 0, 464, 40, 104, 26, ID_MANAGER_REMOVE);
+        let list = control(w!("LISTBOX"), "", 0x00000001 | 0x00000040 | 0x00200000 | 0x00800000, 16, 78, 552, 220, ID_MANAGER_LIST);
+        control(w!("STATIC"), "Import / export file path", 0, 16, 310, 260, 22, 0);
+        let default_path = match kind {
+            ManagerKind::PersonalWords => data_dir().join("personal_words.txt"),
+            ManagerKind::ExcludedApps => data_dir().join("excluded_apps.txt"),
+        };
+        let path_text = default_path.to_string_lossy().to_string();
+        let path = control(w!("EDIT"), &path_text, 0x00800000 | 0x00000080 | 0x00010000, 16, 336, 552, 26, ID_MANAGER_PATH);
+        control(w!("BUTTON"), "Import", 0, 16, 374, 90, 28, ID_MANAGER_IMPORT);
+        control(w!("BUTTON"), "Export", 0, 116, 374, 90, 28, ID_MANAGER_EXPORT);
+        control(w!("BUTTON"), "Done", 0, 478, 374, 90, 28, ID_MANAGER_CLOSE);
+        MANAGER.with(|m| *m.borrow_mut() = Some(ManagerUi { kind, window, list, entry, path }));
+        refresh_manager();
+        let _ = ShowWindow(window, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(window);
+        let _ = SetFocus(entry);
+    }
+}
+
+unsafe extern "system" fn manager_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = wp.0 & 0xFFFF;
+            let ui = MANAGER.with(|m| m.borrow().as_ref().filter(|u| u.window == hwnd).map(|u| (u.kind, u.list, u.entry, u.path)));
+            let Some((kind, list, entry, path)) = ui else { return DefWindowProcW(hwnd, msg, wp, lp) };
+            match id {
+                ID_MANAGER_ADD => {
+                    let value = manager_text(entry);
+                    with(|a| match kind {
+                        ManagerKind::PersonalWords => {
+                            let _ = a.profile.add_word(&value);
+                            a.dict = load_dictionary();
+                        }
+                        ManagerKind::ExcludedApps => {
+                            let name = value.trim().to_lowercase();
+                            if !name.is_empty() && name.ends_with(".exe") && !name.contains(['\\', '/', ':']) && !a.exclude.contains(&name) {
+                                a.exclude.push(name);
+                                a.exclude.sort();
+                                a.save_settings();
+                            }
+                        }
+                    });
+                    let _ = SetWindowTextW(entry, w!(""));
+                    refresh_manager();
+                }
+                ID_MANAGER_REMOVE => {
+                    let index = SendMessageW(list, LB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+                    if index >= 0 {
+                        let mut buffer = [0u16; 256];
+                        let n = SendMessageW(list, LB_GETTEXT, WPARAM(index as usize), LPARAM(buffer.as_mut_ptr() as isize)).0;
+                        let value = String::from_utf16_lossy(&buffer[..(n.max(0) as usize).min(buffer.len())]);
+                        with(|a| match kind {
+                            ManagerKind::PersonalWords => {
+                                let _ = a.profile.remove_word(&value);
+                                a.dict = load_dictionary();
+                            }
+                            ManagerKind::ExcludedApps => {
+                                a.exclude.retain(|v| !v.eq_ignore_ascii_case(&value));
+                                a.save_settings();
+                            }
+                        });
+                        refresh_manager();
+                    }
+                }
+                ID_MANAGER_IMPORT => {
+                    let file = PathBuf::from(manager_text(path));
+                    with(|a| match kind {
+                        ManagerKind::PersonalWords => {
+                            let _ = a.profile.import_words(&file);
+                            a.dict = load_dictionary();
+                        }
+                        ManagerKind::ExcludedApps => {
+                            if let Ok(body) = std::fs::read_to_string(&file) {
+                                for line in body.lines() {
+                                    let name = line.trim().to_lowercase();
+                                    if name.ends_with(".exe") && !name.contains(['\\', '/', ':']) && !a.exclude.contains(&name) {
+                                        a.exclude.push(name);
+                                    }
+                                }
+                                a.exclude.sort();
+                                a.save_settings();
+                            }
+                        }
+                    });
+                    refresh_manager();
+                }
+                ID_MANAGER_EXPORT => {
+                    let file = PathBuf::from(manager_text(path));
+                    with(|a| match kind {
+                        ManagerKind::PersonalWords => { let _ = a.profile.export_words(&file); }
+                        ManagerKind::ExcludedApps => {
+                            let body = format!("{}\n", a.exclude.join("\n"));
+                            let _ = std::fs::write(file, body);
+                        }
+                    });
+                }
+                ID_MANAGER_CLOSE => { let _ = DestroyWindow(hwnd); }
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_CLOSE => { let _ = DestroyWindow(hwnd); return LRESULT(0); }
+        WM_DESTROY => {
+            MANAGER.with(|m| {
+                if m.borrow().as_ref().is_some_and(|u| u.window == hwnd) { *m.borrow_mut() = None; }
+            });
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
 fn tray(hwnd: HWND, add: bool) {
     unsafe {
         let mut data = NOTIFYICONDATAW {
@@ -909,16 +1100,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     with(|a| a.save_settings());
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(data_dir().as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
-                ID_PERSONAL => {
-                    let path = data_dir().join("personal_words.txt");
-                    if !path.exists() { let _ = std::fs::write(&path, "# One personal word per line\n"); }
-                    ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-                    with(|a| { a.dict = load_dictionary(); a.profile = Profile::open(data_dir()); });
-                }
+                ID_PERSONAL => open_manager(hwnd, ManagerKind::PersonalWords),
                 ID_EXCLUSIONS => {
-                    let path = data_dir().join("excluded_apps.txt");
                     with(|a| a.save_settings());
-                    ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+                    open_manager(hwnd, ManagerKind::ExcludedApps);
                 }
                 ID_STATS => {
                     with(|a| {
@@ -1047,6 +1232,7 @@ pub fn run() -> Result<()> {
         for (class, proc_, brush) in [
             (w!("TypoFixMain"), main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, COLOR_BTNFACE),
             (w!("TypoFixPopup"), popup_proc, COLOR_WINDOW),
+            (w!("TypoFixManager"), manager_proc, COLOR_BTNFACE),
         ] {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc_),
