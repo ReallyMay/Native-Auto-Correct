@@ -13,6 +13,12 @@ If the download fails: open
 https://en.wikipedia.org/wiki/Wikipedia:Lists_of_common_misspellings/For_machines
 save the list as `typos.txt`, and put it in the data folder (**Open data folder**).
 
+## Game safety exclusions
+
+TypoFix seeds a default exclusion list for popular PC games that use anti-cheat systems, including Fortnite, VALORANT, League of Legends, Counter-Strike 2, Call of Duty, Apex Legends, PUBG: Battlegrounds, Rainbow Six Siege, Escape from Tarkov, Destiny 2, Rust, DayZ, GTA V, Rocket League, and others. The list uses game executable names and is added once to the user's existing exclusions; it does not overwrite custom entries. Users can review or remove entries in the Excluded Apps manager.
+
+When an excluded game is the foreground application, TypoFix disables its keyboard hook and text automation. This is a precaution, not a guarantee against bans: anti-cheat policies vary and can change, and some games may prohibit third-party input tools regardless of whether they are active. Players should follow each game's current rules and keep TypoFix closed if uncertain.
+
 ## What it does
 - Fixes a misspelled word when you press space, punctuation or Enter.
   Backspace right away undoes it.
