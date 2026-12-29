@@ -1,6 +1,9 @@
 //! Windows glue: keyboard and mouse hooks, settings window, tray icon, suggestion box.
 use crate::engine::{Action, Dictionary, Engine};
 use crate::focus;
+use crate::profile::{self, Profile};
+use crate::emoji;
+use crate::layout;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -85,6 +88,7 @@ struct App {
     in_flight: u32, // corrections sent but not yet delivered
     replays: u32,   // held-back keys not yet delivered
     since: Instant,
+    profile: Profile,
 }
 
 // Kept apart from `App` so painting never depends on it being free.
@@ -112,8 +116,11 @@ fn data_dir() -> PathBuf {
 fn load_dictionary() -> Dictionary {
     let typos = std::fs::read_to_string(data_dir().join("typos.txt")).unwrap_or_default();
     let personal = std::fs::read_to_string(data_dir().join("personal.txt")).unwrap_or_default();
+    let profile = Profile::open(data_dir());
+    let rejected = profile.rejected_text().lines().map(str::to_string).collect::<Vec<_>>();
     Dictionary::new(&format!("{typos}\n{personal}"), include_str!("../words.txt"))
         .with_language(include_str!("../contractions.txt"), include_str!("../dictionary.txt"))
+        .with_profile(profile.personal_words.into_iter().collect::<Vec<_>>(), rejected)
 }
 
 impl App {
@@ -134,7 +141,11 @@ impl App {
                 self.sliders[i] = value.clamp(SLIDERS[i].2, SLIDERS[i].3);
             }
         }
-        self.exclude = exclude.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        let exclusion_path = data_dir().join("excluded_apps.txt");
+        if exclusion_path.exists() {
+            exclude = std::fs::read_to_string(exclusion_path).unwrap_or(exclude);
+        }
+        self.exclude = exclude.lines().flat_map(|line| line.split(',')).map(|s| s.trim().trim_matches('"').to_lowercase()).filter(|s| !s.is_empty() && !s.starts_with('#')).collect();
         self.last_fg = HWND::default();
         self.apply();
     }
@@ -149,7 +160,9 @@ impl App {
         }
         out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
         out += &format!("exclude={}\n", self.exclude.join(","));
-        let _ = std::fs::write(data_dir().join("settings.ini"), out);
+        let dir = data_dir();
+        let _ = std::fs::write(dir.join("settings.ini"), out);
+        let _ = std::fs::write(dir.join("excluded_apps.txt"), format!("# One executable name per line, e.g. game.exe\n{}\n", self.exclude.join("\n")));
     }
 
     fn apply(&mut self) {
@@ -205,6 +218,8 @@ impl App {
         if action == Action::Pass {
             return None;
         }
+        let emoji_pick = !again && self.suggestions.get(i).is_some_and(|s| !s.chars().any(char::is_alphabetic));
+        if emoji_pick { self.profile.record_emoji(); } else { self.profile.record_correction(true); }
         if is_number(self.accept_key) {
             self.hide_popup();
         } else {
@@ -383,12 +398,25 @@ impl App {
         unsafe {
             let _ = PostMessageW(self.window, WM_REFRESH, WPARAM(0), LPARAM(0));
         }
+        let rejected = self.engine.take_rejected_feedback();
+        if let Some((original, replacement)) = rejected {
+            self.profile.record_rejection(&original, &replacement);
+            self.dict = load_dictionary();
+        } else if matches!(action, Action::Replace { .. }) {
+            self.profile.record_correction(false);
+        }
         let swallow = action != Action::Pass;
         (action, swallow)
     }
 
     fn refresh_popup(&mut self) {
-        let list = if self.checks[0] && self.checks[2] { self.engine.suggestions(&self.dict) } else { Vec::new() };
+        let mut list = if self.checks[0] && self.checks[2] { self.engine.suggestions(&self.dict) } else { Vec::new() };
+        if self.checks[0] && self.checks[2] {
+            for value in emoji::suggestions(self.engine.current_word()) {
+                if !list.contains(&value) { list.push(value); }
+            }
+            list.truncate(5);
+        }
         let (Some(anchor), false) = (focus::safe_anchor(), list.is_empty()) else {
             self.hide_popup();
             return;
@@ -439,12 +467,11 @@ unsafe fn show_bar(popup: HWND, words: &[String], chosen: Option<usize>, r: RECT
     let mon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let _ = GetMonitorInfoW(mon, &mut mi);
-    width = width.min((mi.rcWork.right - mi.rcWork.left).max(s(120)));
-    let x = r.left.min(mi.rcWork.right - width).max(mi.rcWork.left);
-    let mut y = r.top - height - scale(4);
-    if y < mi.rcWork.top {
-        y = (r.bottom + scale(4)).min(mi.rcWork.bottom - height);
-    }
+    let (x, y, width, height) = layout::place_popup(
+        (r.left, r.top, r.right, r.bottom),
+        (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom),
+        width, height, scale(4),
+    );
     let _ = SetWindowPos(popup, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     let _ = InvalidateRect(popup, None, true);
 }
@@ -880,13 +907,13 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(data_dir().as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
                 ID_PERSONAL => {
-                    let path = data_dir().join("personal.txt");
-                    if !path.exists() { let _ = std::fs::write(&path, "# One correction per line: misspelling->preferred spelling\n"); }
+                    let path = data_dir().join("personal_words.txt");
+                    if !path.exists() { let _ = std::fs::write(&path, "# One personal word per line\n"); }
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-                    with(|a| { a.dict = load_dictionary(); });
+                    with(|a| { a.dict = load_dictionary(); a.profile = Profile::open(data_dir()); });
                 }
                 ID_EXCLUSIONS => {
-                    let path = data_dir().join("settings.ini");
+                    let path = data_dir().join("excluded_apps.txt");
                     with(|a| a.save_settings());
                     ShellExecuteW(hwnd, w!("open"), &HSTRING::from(path.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
@@ -1071,6 +1098,7 @@ pub fn run() -> Result<()> {
             in_flight: 0,
             replays: 0,
             since: Instant::now(),
+            profile: Profile::open(profile::data_dir()),
             exclude: Vec::new(),
             window,
             popup,
