@@ -706,6 +706,7 @@ impl App {
             return PASS;
         }
         let ready = focus::safe_anchor().is_some();
+        self.engine.suppress_autocorrect = focus::is_address_bar();
         let down = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
         let (ctrl, alt) = (down(VK_CONTROL), down(VK_MENU));
         // the user's shortcut for picking a suggestion
@@ -805,12 +806,13 @@ impl App {
             self.hide_popup();
             return;
         };
-        let preview = self.engine.preview(&self.dict).map(|p| p.to_lowercase());
-        let preview_choice = preview.and_then(|p| list.iter().position(|w| w.to_lowercase() == p));
+        // Suggestions are intentionally unselected when they first appear.
+        // Only an explicit browsing shortcut (or a preserved selection while
+        // the same list refreshes) may highlight one.
         let chosen = if previous_suggestions == list {
-            previous_highlighted.filter(|&i| i < list.len()).or(preview_choice)
+            previous_highlighted.filter(|&i| i < list.len())
         } else {
-            preview_choice
+            None
         };
         self.suggestions = list;
         self.highlighted = chosen;
