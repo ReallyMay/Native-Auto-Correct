@@ -573,7 +573,7 @@ impl Engine {
             self.text.push(c);
             if first && declined == Some(c) {
                 self.no_cap = true;
-            } else if first && c.is_lowercase() && self.opts.capitalization && !self.hold && !self.skip() && self.sentence_start() {
+            } else if first && c.is_lowercase() && self.opts.capitalization && !self.hold && !self.suppress_autocorrect && !self.skip() && self.sentence_start() {
                 // capitalise right away, like a phone keyboard
                 let upper: String = c.to_uppercase().collect();
                 self.edit(1, &upper);
@@ -584,13 +584,13 @@ impl Engine {
         }
 
         let after_word = self.text.strip_suffix(' ').is_some_and(|t| t.ends_with(|c: char| c.is_alphanumeric() || c == ')' || c == '"'));
-        if c == ' ' && after_word && !self.hold && !self.blind && just_corrected {
+        if c == ' ' && after_word && !self.hold && !self.suppress_autocorrect && !self.blind && just_corrected {
             // A second space confirms the correction that was just applied.
             self.edit(1, " ");
             self.accepted_feedback = true;
             return replace(1, " ".into());
         }
-        if c == ' ' && after_word && self.opts.punctuation && !self.hold && !self.blind {
+        if c == ' ' && after_word && self.opts.punctuation && !self.hold && !self.suppress_autocorrect && !self.blind {
             self.edit(1, ". ");
             return replace(1, ". ".into());
         }
@@ -621,7 +621,7 @@ impl Engine {
         let mut back = typed.chars().count();
         let sentence = self.text.rsplit(['.', '!', '?']).next().unwrap_or("");
         let mark = if is_question(sentence) { '?' } else { '.' };
-        let wanted = self.opts.punctuation && self.opts.period_on_enter && !newline && !self.hold
+        let wanted = self.opts.punctuation && self.opts.period_on_enter && !newline && !self.hold && !self.suppress_autocorrect
             && sentence.split_whitespace().count() > 1;
         if wanted && !typed.is_empty() && !self.skip() {
             new.push(mark);
@@ -858,6 +858,17 @@ mod tests {
     fn leaves_urls_and_addresses_alone() {
         assert_eq!(run("see example.teh now "), "see example.teh now ");
         assert_eq!(run("me@teh.com "), "me@teh.com ");
+    }
+
+    #[test]
+    fn address_bar_mode_suppresses_all_automatic_edits() {
+        let d = dict();
+        let mut e = Engine::default();
+        e.suppress_autocorrect = true;
+        for ch in "teh  example.com".chars() {
+            assert_eq!(e.on_char(ch, &d), Action::Pass);
+        }
+        assert_eq!(e.on_enter(&d, false), Action::Pass);
     }
 
     #[test]
