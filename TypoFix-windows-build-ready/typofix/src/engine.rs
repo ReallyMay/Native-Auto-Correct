@@ -412,6 +412,8 @@ pub struct Engine {
     pub opts: Options,
     /// Set while it is not yet safe to rewrite anything.
     pub hold: bool,
+    /// Suppress automatic replacements in browser address bars.
+    pub suppress_autocorrect: bool,
     text: String,  // what was typed since we last knew where the cursor was
     start: bool,   // `text` began at the start of a sentence
     blind: bool,   // the cursor is inside text we do not know
@@ -506,7 +508,7 @@ impl Engine {
 
     fn corrected(&self, dict: &Dictionary, delim: Option<char>) -> String {
         let w = self.word();
-        if self.hold || self.skip() || w.is_empty() {
+        if self.hold || self.suppress_autocorrect || self.skip() || w.is_empty() {
             return w.to_string();
         }
         let mut out = w.to_string();
