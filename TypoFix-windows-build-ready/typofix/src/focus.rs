@@ -93,7 +93,7 @@ pub fn start() {
         };
         loop {
             let epoch = EPOCH.load(Ordering::SeqCst);
-            let mut state = State { epoch, password: true, editable: false, context: None, anchor: RECT::default() };
+            let mut state = State { epoch, password: true, editable: false, address_bar: false, context: None, anchor: RECT::default() };
             if let Ok(el) = uia.GetFocusedElement() {
                 state.password = el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
                 let has_text = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).is_ok();
