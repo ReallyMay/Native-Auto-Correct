@@ -21,11 +21,12 @@ struct State {
     epoch: u32,
     password: bool,
     editable: bool,
+    address_bar: bool,
     context: Option<Context>,
     anchor: RECT,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { epoch: 0, password: true, editable: false, context: None, anchor: RECT { left: 0, top: 0, right: 0, bottom: 0 } });
+static STATE: Mutex<State> = Mutex::new(State { epoch: 0, password: true, editable: false, address_bar: false, context: None, anchor: RECT { left: 0, top: 0, right: 0, bottom: 0 } });
 
 pub fn invalidate() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -47,6 +48,10 @@ pub fn context() -> Option<Context> {
 /// True only when UI Automation identified the focused control as an editable text/value field.
 pub fn is_editable() -> bool {
     STATE.lock().map(|s| s.epoch == EPOCH.load(Ordering::SeqCst) && !s.password && s.editable).unwrap_or(false)
+}
+
+pub fn is_address_bar() -> bool {
+    STATE.lock().map(|s| s.epoch == EPOCH.load(Ordering::SeqCst) && s.address_bar).unwrap_or(false)
 }
 
 pub fn is_password() -> bool {
@@ -94,6 +99,22 @@ pub fn start() {
                 let has_text = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).is_ok();
                 let value_pattern = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
                 state.editable = !state.password && (has_text || value_pattern.is_some());
+                // Browser address bars expose recognizable UIA automation IDs,
+                // names, or native class names. Match narrowly so ordinary web
+                // page text fields remain enabled.
+                let automation_id = el.CurrentAutomationId().map(|v| v.to_string().to_lowercase()).unwrap_or_default();
+                let class_name = el.CurrentClassName().map(|v| v.to_string().to_lowercase()).unwrap_or_default();
+                let name = el.CurrentName().map(|v| v.to_string().to_lowercase()).unwrap_or_default();
+                state.address_bar = [
+                    "address and search bar", "address bar", "search or enter address",
+                    "address and search", "omnibox",
+                ].iter().any(|needle| name.contains(needle))
+                    || [
+                        "addresseditbox", "omnibox", "urlbar-input", "location",
+                    ].iter().any(|needle| automation_id.contains(needle))
+                    || [
+                        "chrome_omniboxview", "omniboxview", "urlbar-input",
+                    ].iter().any(|needle| class_name.contains(needle));
                 state.context = text_before(&el).map(|t| context_of(&t)).or_else(|| {
                     let value = value_pattern?.CurrentValue().ok()?;
                     value.to_string().trim().is_empty().then_some(Context::Start)
