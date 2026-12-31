@@ -1691,24 +1691,45 @@ unsafe extern "system" fn manager_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-unsafe fn app_icon() -> HICON {
-    let cached = APP_ICON_HANDLE.load(Ordering::Relaxed);
+unsafe fn app_icon(size: u32) -> HICON {
+    static ICONS: [AtomicIsize; 3] = [
+        AtomicIsize::new(0),
+        AtomicIsize::new(0),
+        AtomicIsize::new(0),
+    ];
+    let (slot, target) = match size {
+        0..=20 => (0, 16u32),
+        21..=40 => (1, 32u32),
+        _ => (2, 48u32),
+    };
+    let cached = ICONS[slot].load(Ordering::Relaxed);
     if cached != 0 {
         return HICON(cached as *mut _);
     }
 
-    // Load the same NAC thumbnail used by the project as an embedded PNG icon.
-    // Windows supports PNG-compressed icon image data through CreateIconFromResourceEx.
-    let png = include_bytes!("../../assets/NAC-thumbnail.png");
-    let icon = CreateIconFromResourceEx(
-        png,
-        BOOL(1),
-        0x0003_0000,
-        0,
-        0,
-        LR_DEFAULTCOLOR,
-    ).unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
-    APP_ICON_HANDLE.store(icon.0 as isize, Ordering::Relaxed);
+    // Select the closest image from the multi-resolution ICO generated from the NAC thumbnail.
+    let ico = include_bytes!("../../assets/NAC-icon.ico");
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut selected = None;
+    let mut selected_delta = u32::MAX;
+    for index in 0..count {
+        let entry = 6 + index * 16;
+        let width = if ico[entry] == 0 { 256 } else { ico[entry] as u32 };
+        let height = if ico[entry + 1] == 0 { 256 } else { ico[entry + 1] as u32 };
+        if width != height { continue; }
+        let delta = width.abs_diff(target);
+        if delta < selected_delta {
+            let length = u32::from_le_bytes(ico[entry + 8..entry + 12].try_into().unwrap()) as usize;
+            let offset = u32::from_le_bytes(ico[entry + 12..entry + 16].try_into().unwrap()) as usize;
+            selected = Some(&ico[offset..offset + length]);
+            selected_delta = delta;
+        }
+        if delta == 0 { break; }
+    }
+    let icon = selected
+        .and_then(|image| CreateIconFromResourceEx(image, BOOL(1), 0x0003_0000, target as i32, target as i32, LR_DEFAULTCOLOR).ok())
+        .unwrap_or_else(|| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
+    ICONS[slot].store(icon.0 as isize, Ordering::Relaxed);
     icon
 }
 
@@ -1720,7 +1741,7 @@ fn tray(hwnd: HWND, add: bool) {
             uID: 1,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: app_icon(),
+            hIcon: app_icon(48),
             ..Default::default()
         };
         for (d, c) in data.szTip.iter_mut().zip("Native Auto Correct".encode_utf16()) {
@@ -2078,7 +2099,7 @@ pub fn run() -> Result<()> {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc_),
                 hInstance: instance,
-                hIcon: app_icon(),
+                hIcon: app_icon(32),
                 lpszClassName: class,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 hbrBackground: HBRUSH((brush.0 + 1) as isize as *mut _),
@@ -2088,6 +2109,8 @@ pub fn run() -> Result<()> {
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
         let window = CreateWindowExW(Default::default(), w!("Native Auto CorrectMain"), w!("Native Auto Correct"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(540), s(610), None, None, instance, None)?;
+        let _ = SendMessageW(window, WM_SETICON, WPARAM(0), LPARAM(app_icon(48).0 as isize));
+        let _ = SendMessageW(window, WM_SETICON, WPARAM(1), LPARAM(app_icon(16).0 as isize));
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Native Auto CorrectPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         let corner = DWMWCP_ROUND;

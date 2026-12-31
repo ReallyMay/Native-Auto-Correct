@@ -32,6 +32,10 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Generate multi-resolution Windows icon
+        shell: pwsh
+        run: ./Native-Auto-Correct/build-icon.ps1
+
       - name: Run unit tests
         working-directory: Native-Auto-Correct
         run: cargo test --locked
