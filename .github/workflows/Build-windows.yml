@@ -6,6 +6,7 @@ on:
     branches: [main, feature/typofix-completion]
     paths:
       - "Native-Auto-Correct/**"
+      - "installer/**"
       - ".github/workflows/Build-windows.yml"
 
 permissions:
@@ -54,10 +55,40 @@ jobs:
           Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt", "$project/typing_typos.txt" dist/
           Copy-Item "$project/DICTIONARY-LICENSE.txt", "$project/README.md" dist/
 
-      - name: Upload Windows build
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler was not found at $iscc"
+          }
+
+      - name: Compile Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc /Qp installer/NativeAutoCorrect.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+          }
+          $setup = "installer-output/Native-Auto-Correct-Setup-0.1.0.exe"
+          if (-not (Test-Path $setup)) {
+            throw "Installer output was not created: $setup"
+          }
+
+      - name: Upload portable Windows build
         uses: actions/upload-artifact@v4
         with:
           name: Native-Auto-Correct-Windows-x64-build-${{ github.run_number }}
           path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Native-Auto-Correct-Installer-${{ github.run_number }}
+          path: installer-output/Native-Auto-Correct-Setup-0.1.0.exe
           if-no-files-found: error
           retention-days: 14
