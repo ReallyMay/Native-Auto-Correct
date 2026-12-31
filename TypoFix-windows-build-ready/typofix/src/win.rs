@@ -591,6 +591,8 @@ impl App {
                 let _ = EnableWindow(*button, self.browsing_enabled);
             }
             let _ = EnableWindow(self.combo, self.browsing_enabled);
+            let _ = EnableWindow(self.accept_combo, self.browsing_enabled);
+            let _ = EnableWindow(self.accept_button, self.browsing_enabled);
             SendMessageW(self.emoji_combo, CB_SET, WPARAM(self.emoji_modifier), LPARAM(0));
             SendMessageW(self.position_combo, CB_SET, WPARAM(self.popup_position), LPARAM(0));
             SendMessageW(self.accept_combo, CB_SET, WPARAM(self.accept_modifier), LPARAM(0));
@@ -2202,18 +2204,18 @@ pub fn run() -> Result<()> {
             }
         }
         for (i, &track) in tracks.iter().enumerate() {
-            attach_tooltip(tooltip, window, track, descriptions[11 + i].1, &mut tooltip_text);
+            attach_tooltip(tooltip, window, track, descriptions[13 + i].1, &mut tooltip_text);
         }
-        attach_tooltip(tooltip, window, position_combo, descriptions[14].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, position_combo, descriptions[16].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_combo, "Select the modifier used with the three suggestion keys. Tapping this modifier by itself cycles the highlighted suggestion.", &mut tooltip_text);
         for (i, button) in suggestion_buttons.iter().enumerate() {
             let help = format!("Key used with the selected modifier to choose suggestion {} directly.", i + 1);
             attach_tooltip(tooltip, window, *button, &help, &mut tooltip_text);
         }
-        attach_tooltip(tooltip, window, accept_combo, descriptions[15].1, &mut tooltip_text);
-        attach_tooltip(tooltip, window, accept_button, descriptions[15].1, &mut tooltip_text);
-        attach_tooltip(tooltip, window, emoji_combo, descriptions[16].1, &mut tooltip_text);
-        attach_tooltip(tooltip, window, emoji_key_button, descriptions[16].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, accept_combo, descriptions[17].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, accept_button, descriptions[17].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, emoji_combo, descriptions[18].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, emoji_key_button, descriptions[18].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_box, descriptions[10].1, &mut tooltip_text);
         let mut base_client = RECT::default();
         let _ = GetClientRect(window, &mut base_client);
