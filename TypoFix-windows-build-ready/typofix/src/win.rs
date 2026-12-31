@@ -824,14 +824,6 @@ impl App {
             self.emoji_capturing = false;
             self.apply();
         }
-        if self.capturing && !is_modifier(vk) {
-            if unsafe { GetForegroundWindow() } == self.window {
-                self.capture(vk);
-                return (Action::Pass, true);
-            }
-            self.capturing = false;
-            self.apply();
-        }
         if self.gaming_suspended || !self.checks[0]
             || is_modifier(vk)
         {
