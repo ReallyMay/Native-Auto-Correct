@@ -22,7 +22,7 @@ try {
             $bitmap.Dispose()
         }
     }
-    $output = Join-Path $PSScriptRoot "assets\NAC-icon.ico"
+    $output = Join-Path $PSScriptRoot "..\assets\NAC-icon.ico"
     $directoryBytes = 6 + (16 * $sizes.Count)
     $offset = $directoryBytes
     $file = [System.IO.File]::Create($output)
@@ -41,4 +41,4 @@ try {
         $writer.Flush()
     } finally { $file.Dispose() }
 } finally { $source.Dispose() }
-Write-Host "Generated assets/NAC-icon.ico with 16, 24, 32, 48, 64, 128 and 256 pixel images."
+Write-Host "Generated ../assets/NAC-icon.ico with 16, 24, 32, 48, 64, 128 and 256 pixel images."
