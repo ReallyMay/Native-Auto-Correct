@@ -151,7 +151,7 @@ var
   DataDir, LegacyDir: String;
 begin
   if CurUninstallStep = usPostUninstall then begin
-    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Native Auto Correct');
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Native Auto Correct');
     DataDir := ExpandConstant('{userappdata}\Native Auto Correct');
     LegacyDir := ExpandConstant('{userappdata}\TypoFix');
 
