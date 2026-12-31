@@ -2139,6 +2139,10 @@ pub fn run() -> Result<()> {
             attach_tooltip(tooltip, window, track, descriptions[11 + i].1, &mut tooltip_text);
         }
         attach_tooltip(tooltip, window, position_combo, descriptions[14].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, accept_combo, descriptions[15].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, accept_button, descriptions[15].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, emoji_combo, descriptions[16].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, emoji_key_button, descriptions[16].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_box, descriptions[10].1, &mut tooltip_text);
         SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages, tooltip_text }));
         show_settings_page(0);
