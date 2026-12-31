@@ -118,7 +118,7 @@ const CHECKS: [(&str, &str); 11] = [
 const DEFAULT_EXCLUDE: &str = "windowsterminal.exe,cmd.exe,powershell.exe,pwsh.exe,conhost.exe,code.exe,devenv.exe,keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe,mstsc.exe";
 
 // Popular PC games with third-party or publisher anti-cheat. These are executable
-// names (not process-wide anti-cheat services), so TypoFix stops hooking input only
+// names (not process-wide anti-cheat services), so Native Auto Correct stops hooking input only
 // while one of these game windows is foreground. Seeded once to preserve user edits.
 const DEFAULT_GAME_EXCLUDE: &str = "FortniteClient-Win64-Shipping.exe,VALORANT-Win64-Shipping.exe,League of Legends.exe,LeagueClient.exe,cs2.exe,r5apex.exe,cod.exe,TslGame.exe,RainbowSix.exe,EscapeFromTarkov.exe,Destiny2.exe,Overwatch.exe,RocketLeague.exe,RustClient.exe,DayZ_x64.exe,arma3_x64.exe,GTA5.exe,GTA5_Enhanced.exe,WarThunder.exe,DeadByDaylight-Win64-Shipping.exe,Helldivers2.exe,Discovery.exe,DeltaForceClient-Win64-Shipping.exe,MarvelRivals.exe,RobloxPlayerBeta.exe,Warframe.x64.exe,Wow.exe,Diablo IV.exe,Deadlock.exe,SCUM.exe,SquadGame.exe,HuntGame.exe,Insurgency.exe,HellLetLoose.exe,Unturned.exe,ARK.exe,TheFirstDescendant.exe,Paladins.exe,Smite.exe,ForHonor.exe,TheDivision2.exe,eldenring.exe";
 
@@ -163,7 +163,7 @@ struct App {
     excluded_now: bool,
     in_flight: u32, // corrections sent but not yet delivered
     replays: u32,   // held-back keys not yet delivered
-    swallowed_keys: HashSet<u16>, // keydowns consumed by TypoFix; consume their matching keyups too
+    swallowed_keys: HashSet<u16>, // keydowns consumed by Native Auto Correct; consume their matching keyups too
     since: Instant,
     profile: Profile,
     diagnostics: bool,
@@ -234,7 +234,7 @@ fn performance_sample(previous: &mut Option<(u64, u64)>) -> Option<String> {
 fn diagnostics_sender() -> Option<&'static SyncSender<DiagnosticMessage>> {
     DIAGNOSTICS.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<DiagnosticMessage>(512);
-        thread::Builder::new().name("typofix-diagnostics".into()).spawn(move || {
+        thread::Builder::new().name("native_auto_correct-diagnostics".into()).spawn(move || {
             let mut file: Option<std::fs::File> = None;
             let mut performance_file: Option<std::fs::File> = None;
             let mut previous_cpu: Option<(u64, u64)> = None;
@@ -477,7 +477,7 @@ fn anti_cheat_process_running() -> bool {
 
 fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
-    let dir = base.join("TypoFix");
+    let dir = base.join("Native Auto Correct");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -548,7 +548,7 @@ impl App {
                 if !names.contains(&name) { names.push(name); }
             }
             exclude = names.join("\n");
-            let _ = std::fs::write(&exclusion_path, format!("# One executable name per line. Remove entries in TypoFix settings if desired.\n{}\n", exclude));
+            let _ = std::fs::write(&exclusion_path, format!("# One executable name per line. Remove entries in Native Auto Correct settings if desired.\n{}\n", exclude));
             let _ = std::fs::write(seed_marker, "1");
         }
         self.exclude = exclude.lines().flat_map(|line| line.split(',')).map(|s| s.trim().trim_matches('"').to_lowercase()).filter(|s| !s.is_empty() && !s.starts_with('#')).collect();
@@ -763,7 +763,7 @@ impl App {
                 self.lose_track();
                 unsafe { let _ = SetWindowTextW(self.status, &HSTRING::from(status_text(&self.dict))); }
             } else {
-                unsafe { let _ = SetWindowTextW(self.status, w!("Gaming Safety: hooks could not be restored; restart TypoFix.")); }
+                unsafe { let _ = SetWindowTextW(self.status, w!("Gaming Safety: hooks could not be restored; restart Native Auto Correct.")); }
             }
         }
     }
@@ -1470,7 +1470,7 @@ fn open_stats(owner: HWND) {
         }
         let instance: HINSTANCE = match GetModuleHandleW(None) { Ok(h) => h.into(), Err(_) => return };
         let window = match CreateWindowExW(
-            WS_EX_DLGMODALFRAME, w!("TypoFixStats"), w!("You Suck at Typing"),
+            WS_EX_DLGMODALFRAME, w!("Native Auto CorrectStats"), w!("You Suck at Typing"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             CW_USEDEFAULT, CW_USEDEFAULT, 600, 430, owner, None, instance, None
         ) { Ok(h) => h, Err(_) => return };
@@ -1560,7 +1560,7 @@ fn open_manager(owner: HWND, kind: ManagerKind) {
         };
         let scale = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let window = match CreateWindowExW(
-            WS_EX_DLGMODALFRAME, w!("TypoFixManager"), &HSTRING::from(title),
+            WS_EX_DLGMODALFRAME, w!("Native Auto CorrectManager"), &HSTRING::from(title),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             CW_USEDEFAULT, CW_USEDEFAULT, scale(660), scale(540), owner, None, instance, None
         ) { Ok(h) => h, Err(_) => return };
@@ -1702,7 +1702,7 @@ fn tray(hwnd: HWND, add: bool) {
             hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             ..Default::default()
         };
-        for (d, c) in data.szTip.iter_mut().zip("TypoFix".encode_utf16()) {
+        for (d, c) in data.szTip.iter_mut().zip("Native Auto Correct".encode_utf16()) {
             *d = c;
         }
         let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &data);
@@ -1719,7 +1719,7 @@ fn show(hwnd: HWND) {
 /// Fetches the Wikipedia list as plain wikitext.
 fn download() -> Result<usize> {
     unsafe {
-        let session = WinHttpOpen(w!("TypoFix/0.1 (personal autocorrect)"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        let session = WinHttpOpen(w!("Native Auto Correct/0.1 (personal autocorrect)"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
         let connect = WinHttpConnect(session, w!("en.wikipedia.org"), 443, 0);
         let request = WinHttpOpenRequest(
             connect,
@@ -1916,12 +1916,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let restore = id == ID_BACKUP_RESTORE;
                     let backup = data_dir().join("Backup");
                     let prompt = if restore { "Restore the saved backup? Current settings and personal data will be replaced." } else { "Create or update a backup of your current settings and personal data?" };
-                    if MessageBoxW(hwnd, &HSTRING::from(prompt), w!("TypoFix backup"), MB_YESNO | MB_ICONQUESTION) != IDYES { return LRESULT(0); }
+                    if MessageBoxW(hwnd, &HSTRING::from(prompt), w!("Native Auto Correct backup"), MB_YESNO | MB_ICONQUESTION) != IDYES { return LRESULT(0); }
                     with(|a| {
                         if !restore { a.save_settings(); }
                         let result = if restore { a.profile.restore_from(&backup) } else { a.profile.backup_to(&backup) };
-                        let message = if result.is_ok() { if restore { "Backup restored." } else { "Backup created." } } else { "Backup operation failed. Check the TypoFix data folder." };
-                        let _ = MessageBoxW(hwnd, &HSTRING::from(message), w!("TypoFix"), MB_OK | if result.is_ok() { MB_ICONINFORMATION } else { MB_ICONERROR });
+                        let message = if result.is_ok() { if restore { "Backup restored." } else { "Backup created." } } else { "Backup operation failed. Check the Native Auto Correct data folder." };
+                        let _ = MessageBoxW(hwnd, &HSTRING::from(message), w!("Native Auto Correct"), MB_OK | if result.is_ok() { MB_ICONINFORMATION } else { MB_ICONERROR });
                         if result.is_ok() && restore { a.dict = load_dictionary(); a.load_settings(); }
                     });
                 }
@@ -2034,7 +2034,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 pub fn fatal(message: &str) {
     unsafe {
-        MessageBoxW(None, &HSTRING::from(message), w!("TypoFix"), MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(message), w!("Native Auto Correct"), MB_ICONERROR);
     }
 }
 
@@ -2042,17 +2042,17 @@ pub fn run() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // A second copy would correct everything twice.
-        let _mutex = CreateMutexW(None, true, w!("TypoFixSingleInstance"))?;
+        let _mutex = CreateMutexW(None, true, w!("Native Auto CorrectSingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         HOOK_INSTANCE.store(instance.0 as isize, Ordering::Relaxed);
         for (class, proc_, brush) in [
-            (w!("TypoFixMain"), main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, COLOR_BTNFACE),
-            (w!("TypoFixPopup"), popup_proc, COLOR_WINDOW),
-            (w!("TypoFixManager"), manager_proc, COLOR_BTNFACE),
-            (w!("TypoFixStats"), stats_proc, COLOR_BTNFACE),
+            (w!("Native Auto CorrectMain"), main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, COLOR_BTNFACE),
+            (w!("Native Auto CorrectPopup"), popup_proc, COLOR_WINDOW),
+            (w!("Native Auto CorrectManager"), manager_proc, COLOR_BTNFACE),
+            (w!("Native Auto CorrectStats"), stats_proc, COLOR_BTNFACE),
         ] {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc_),
@@ -2065,8 +2065,8 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(540), s(610), None, None, instance, None)?;
-        let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("Native Auto CorrectMain"), w!("Native Auto Correct"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(540), s(610), None, None, instance, None)?;
+        let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Native Auto CorrectPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), 4);
@@ -2150,7 +2150,7 @@ pub fn run() -> Result<()> {
         pages[3].extend([boxes[9], boxes[10]]);
         pages[3].push(control(w!("BUTTON"), "Edit excluded apps and games", 0, 214, 250, 24, ID_EXCLUSIONS)?);
         pages[3].push(control(w!("STATIC"), "Gaming Safety cannot guarantee compatibility with every anti-cheat.", 0, 274, 460, 24, 0)?);
-        pages[3].push(control(w!("STATIC"), "If a game's rules prohibit input utilities, close TypoFix before playing.", 0, 310, 460, 24, 0)?);
+        pages[3].push(control(w!("STATIC"), "If a game's rules prohibit input utilities, close Native Auto Correct before playing.", 0, 310, 460, 24, 0)?);
 
         // Tools: dictionary, data, backup, and diagnostics actions.
         pages[4].push(control(w!("BUTTON"), "Download typo list", 0, 92, 220, 24, ID_DOWNLOAD)?);
@@ -2176,17 +2176,17 @@ pub fn run() -> Result<()> {
         SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(0), LPARAM(8000));
         SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, WPARAM(0), LPARAM(s(360) as isize));
         let descriptions = [
-            ("Enabled", "Turns TypoFix input processing on or off."),
+            ("Enabled", "Turns Native Auto Correct input processing on or off."),
             ("Replace misspelled words", "Automatically replaces high-confidence spelling mistakes as you type."),
-            ("Show suggestions", "Shows alternative words when TypoFix is unsure. Choose one with the mouse."),
+            ("Show suggestions", "Shows alternative words when Native Auto Correct is unsure. Choose one with the mouse."),
             ("Auto punctuation", "Adds punctuation when you send a message if the separate send-period option is enabled."),
             ("Double space = period", "Turns typing two spaces after a word into a period followed by a space."),
             ("Auto capitalization", "Capitalizes the first word of a sentence."),
             ("Add a period when I send a message", "Adds a final period when you submit text with Enter."),
-            ("Use the top suggestion for unknown words", "Uses the first suggestion when TypoFix has no confident automatic correction."),
+            ("Use the top suggestion for unknown words", "Uses the first suggestion when Native Auto Correct has no confident automatic correction."),
             ("Learn words when I reject a correction", "Adds words you keep after rejecting a correction to your personal dictionary."),
             ("Disable Windows built-in autocorrect", "Turns off Windows autocorrect to avoid competing replacements. Restart open apps to apply."),
-            ("Strict Gaming Safety: stay suspended while anti-cheat runs", "Keeps TypoFix input hooks suspended while a recognized anti-cheat process is running."),
+            ("Strict Gaming Safety: stay suspended while anti-cheat runs", "Keeps Native Auto Correct input hooks suspended while a recognized anti-cheat process is running."),
             ("Enable keyboard suggestion browsing", "When enabled, tap the selected modifier to cycle suggestions, or press the modifier plus one of the three configured keys to choose that suggestion. When disabled, keyboard suggestion browsing and acceptance are turned off; use the mouse."),
             ("Modifier for suggestion keys", "Choose the modifier used with the three suggestion-selection keys. This also controls tap-to-cycle."),
             ("Keys for suggestions 1–3", "Set a separate key for each of the three visible suggestions. Press a button, then press the key you want to assign."),
@@ -2197,15 +2197,15 @@ pub fn run() -> Result<()> {
             ("Accept selected suggestion", "Sets the modifier used with the acceptance key. Enter accepts the highlighted suggestion by default."),
             ("Emoji shortcut", "Sets the modifier and key used to open or choose emoji suggestions."),
             ("Download typo list", "Downloads the optional expanded typo list."),
-            ("Open data folder", "Opens the folder containing TypoFix settings, dictionaries, and logs."),
-            ("Personal dictionary", "Add, remove, import, or export words TypoFix should recognize."),
+            ("Open data folder", "Opens the folder containing Native Auto Correct settings, dictionaries, and logs."),
+            ("Personal dictionary", "Add, remove, import, or export words Native Auto Correct should recognize."),
             ("You Suck at Typing", "View the correction leaderboard, rejected corrections, and personal dictionary."),
-            ("Backup", "Creates or updates a backup of your TypoFix settings and personal data."),
+            ("Backup", "Creates or updates a backup of your Native Auto Correct settings and personal data."),
             ("Restore", "Restores the saved backup, replacing current settings and personal data."),
             ("Start logging (new file)", "Starts optional input-event and performance diagnostics. Typed text is not logged."),
             ("Stop logging", "Stops diagnostics and saves the current log files."),
             ("Open logs folder", "Opens the folder containing diagnostic logs."),
-            ("Edit excluded apps and games", "Manage applications where TypoFix should not process input."),
+            ("Edit excluded apps and games", "Manage applications where Native Auto Correct should not process input."),
         ];
         for page in &pages {
             for &control in page {
