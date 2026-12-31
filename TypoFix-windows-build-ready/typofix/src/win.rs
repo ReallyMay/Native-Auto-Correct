@@ -46,6 +46,9 @@ const ID_BACKUP: usize = 107;
 const ID_LOG_FILE: usize = 108;
 const ID_DIAGNOSTICS: usize = 109;
 const ID_STOP_DIAGNOSTICS: usize = 110;
+const ID_BACKUP_CREATE: usize = 111;
+const ID_BACKUP_RESTORE: usize = 112;
+const ID_BROWSING_ENABLED: usize = 113;
 const ID_MANAGER_ENTRY: usize = 201;
 const ID_MANAGER_PATH: usize = 202;
 const ID_MANAGER_LIST: usize = 203;
@@ -123,6 +126,7 @@ struct App {
     tracks: [HWND; 3],
     modifier: usize,
     accept_key: u16,
+    browsing_enabled: bool,
     combo: HWND,
     key_button: HWND,
     capturing: bool, // waiting for the user to press their new key
@@ -465,6 +469,8 @@ impl App {
                 exclude = v.to_string();
             } else if let Some(i) = CHECKS.iter().position(|c| c.0 == k.trim()) {
                 self.checks[i] = v.trim() == "1";
+            } else if k.trim() == "suggestion_browsing" {
+                self.browsing_enabled = v.trim() == "1";
             } else if k.trim() == "accept_mod" {
                 self.modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
             } else if k.trim() == "accept_key" {
@@ -519,7 +525,7 @@ impl App {
         for (i, c) in SLIDERS.iter().enumerate() {
             out += &format!("{}={}\n", c.0, self.sliders[i]);
         }
-        out += &format!("accept_mod={}\naccept_key={}\n", MODIFIERS[self.modifier], self.accept_key);
+        out += &format!("suggestion_browsing={}\n", u8::from(self.browsing_enabled));
         out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
         out += &format!("suggest_accept_mod={}\nsuggest_accept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
         out += &format!("diagnostics={}\n", u8::from(self.diagnostics));
@@ -533,12 +539,7 @@ impl App {
         // Browsing is either a modifier tap (TAP) or a modifier+key chord.
         // Acceptance is always a modifier+key chord. Warn only when both
         // resolve to the same physical trigger.
-        if self.accept_key == TAP {
-            self.modifier == self.accept_modifier
-                && self.accept_accept_key == (match self.modifier { 0 => VK_SHIFT.0, 1 => VK_CONTROL.0, 2 => VK_MENU.0, _ => 0 })
-        } else {
-            self.modifier == self.accept_modifier && self.accept_key == self.accept_accept_key
-        }
+        self.modifier == self.accept_modifier && self.accept_accept_key == (match self.modifier { 0 => VK_SHIFT.0, 1 => VK_CONTROL.0, 2 => VK_MENU.0, _ => 0 })
     }
 
     fn apply(&mut self) {
@@ -553,17 +554,12 @@ impl App {
         }
         self.style_popup();
         // a bare key needs to be something; Tab is the usual choice
-        if self.modifier == NO_MODIFIER && self.accept_key == TAP {
-            self.accept_key = VK_TAB.0;
-        }
+        self.accept_key = TAP; // fixed Shift-tap browsing; no user key binding
         NUMBERED.store(is_number(self.accept_key), Ordering::Relaxed);
         unsafe {
-            SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
             SendMessageW(self.emoji_combo, CB_SET, WPARAM(self.emoji_modifier), LPARAM(0));
             SendMessageW(self.position_combo, CB_SET, WPARAM(self.popup_position), LPARAM(0));
             SendMessageW(self.accept_combo, CB_SET, WPARAM(self.accept_modifier), LPARAM(0));
-            let label = if self.capturing { "Press a key (Esc = tap)".into() } else { key_name(self.accept_key) };
-            let _ = SetWindowTextW(self.key_button, &HSTRING::from(label));
             let emoji_label = if self.emoji_capturing { "Press emoji key".into() } else { key_name(self.emoji_accept_key) };
             let accept_label = if self.accept_capturing { "Press accept key".into() } else { key_name(self.accept_accept_key) };
             let _ = SetWindowTextW(self.emoji_key_button, &HSTRING::from(emoji_label));
@@ -615,7 +611,7 @@ impl App {
             2 => [VK_LMENU, VK_RMENU].contains(&vk),
             _ => false,
         };
-        if !mine || self.accept_key != TAP {
+        if !self.browsing_enabled || !mine {
             self.tap = None;
         } else if down {
             // key repeat must not restart the clock
@@ -748,9 +744,8 @@ impl App {
         // The browsing and acceptance bindings share a modifier family: either
         // configured suggestion modifier may accompany either suggestion key.
         let suggestion_modifier_ok = modifier_ok || accept_modifier_ok;
-        let is_pick = (vk.0 == self.accept_key && self.accept_key != TAP && suggestion_modifier_ok)
-            || (vk.0 == self.emoji_accept_key && emoji_modifier_ok)
-            || (vk.0 == self.accept_accept_key && suggestion_modifier_ok);
+        let is_pick = (self.browsing_enabled && vk.0 == self.accept_accept_key && suggestion_modifier_ok)
+            || (vk.0 == self.emoji_accept_key && emoji_modifier_ok);
         if is_pick {
             // Preserve the virtual key: replaying its Unicode character would type
             // the shortcut into the word instead of selecting the next suggestion.
@@ -838,7 +833,7 @@ impl App {
         // for example, Shift+Enter when Shift is the browsing modifier and
         // acceptance is configured with no modifier (or a different one).
         let suggestion_modifier_ok = modifier_ok || accept_modifier_ok;
-        if vk.0 == self.accept_accept_key && (suggestion_modifier_ok || replay_pick) {
+        if self.browsing_enabled && vk.0 == self.accept_accept_key && (suggestion_modifier_ok || replay_pick) {
             if let Some(i) = self.highlighted {
                 if let Some(action) = self.choose(i) {
                     self.release = true;
@@ -1513,36 +1508,37 @@ fn open_manager(owner: HWND, kind: ManagerKind) {
             ManagerKind::PersonalWords => "Personal Dictionary",
             ManagerKind::ExcludedApps => "Excluded Applications",
         };
+        let scale = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let window = match CreateWindowExW(
             WS_EX_DLGMODALFRAME, w!("TypoFixManager"), &HSTRING::from(title),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-            CW_USEDEFAULT, CW_USEDEFAULT, 590, 440, owner, None, instance, None
+            CW_USEDEFAULT, CW_USEDEFAULT, scale(660), scale(540), owner, None, instance, None
         ) { Ok(h) => h, Err(_) => return };
         let font = GetStockObject(DEFAULT_GUI_FONT);
         let control = |class: PCWSTR, text: &str, style: u32, x: i32, y: i32, width: i32, height: i32, id: usize| -> HWND {
             let h = CreateWindowExW(
                 Default::default(), class, &HSTRING::from(text),
                 WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
-                x, y, width, height, window, HMENU(id as *mut _), instance, None
+                scale(x), scale(y), scale(width), scale(height), window, HMENU(id as *mut _), instance, None
             ).unwrap_or_default();
             if !h.0.is_null() { SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1)); }
             h
         };
-        control(w!("STATIC"), if kind == ManagerKind::PersonalWords { "Word to add" } else { "Executable name (example: game.exe)" }, 0, 16, 14, 360, 22, 0);
-        let entry = control(w!("EDIT"), "", 0x00800000 | 0x00000080 | 0x00010000, 16, 40, 350, 26, ID_MANAGER_ENTRY);
-        control(w!("BUTTON"), "Add", 0, 376, 40, 80, 26, ID_MANAGER_ADD);
-        control(w!("BUTTON"), "Remove selected", 0, 464, 40, 104, 26, ID_MANAGER_REMOVE);
-        let list = control(w!("LISTBOX"), "", 0x00000001 | 0x00000040 | 0x00200000 | 0x00800000, 16, 78, 552, 220, ID_MANAGER_LIST);
-        control(w!("STATIC"), "Import / export file path", 0, 16, 310, 260, 22, 0);
+        control(w!("STATIC"), if kind == ManagerKind::PersonalWords { "Word to add" } else { "Executable name (example: game.exe)" }, 0, 16, 14, 420, 22, 0);
+        let entry = control(w!("EDIT"), "", 0x00800000 | 0x00000080 | 0x00010000, 16, 42, 430, 28, ID_MANAGER_ENTRY);
+        control(w!("BUTTON"), "Add", 0, 456, 42, 80, 28, ID_MANAGER_ADD);
+        control(w!("BUTTON"), "Remove selected", 0, 544, 42, 100, 28, ID_MANAGER_REMOVE);
+        let list = control(w!("LISTBOX"), "", 0x00000001 | 0x00000040 | 0x00200000 | 0x00800000, 16, 82, 628, 300, ID_MANAGER_LIST);
+        control(w!("STATIC"), "Import / export file path", 0, 16, 394, 320, 22, 0);
         let default_path = match kind {
             ManagerKind::PersonalWords => data_dir().join("personal_words.txt"),
             ManagerKind::ExcludedApps => data_dir().join("excluded_apps.txt"),
         };
         let path_text = default_path.to_string_lossy().to_string();
-        let path = control(w!("EDIT"), &path_text, 0x00800000 | 0x00000080 | 0x00010000, 16, 336, 552, 26, ID_MANAGER_PATH);
-        control(w!("BUTTON"), "Import", 0, 16, 374, 90, 28, ID_MANAGER_IMPORT);
-        control(w!("BUTTON"), "Export", 0, 116, 374, 90, 28, ID_MANAGER_EXPORT);
-        control(w!("BUTTON"), "Done", 0, 478, 374, 90, 28, ID_MANAGER_CLOSE);
+        let path = control(w!("EDIT"), &path_text, 0x00800000 | 0x00000080 | 0x00010000, 16, 420, 628, 28, ID_MANAGER_PATH);
+        control(w!("BUTTON"), "Import", 0, 16, 464, 100, 30, ID_MANAGER_IMPORT);
+        control(w!("BUTTON"), "Export", 0, 128, 464, 100, 30, ID_MANAGER_EXPORT);
+        control(w!("BUTTON"), "Done", 0, 544, 464, 100, 30, ID_MANAGER_CLOSE);
         MANAGER.with(|m| *m.borrow_mut() = Some(ManagerUi { kind, window, list, entry, path }));
         refresh_manager();
         let _ = ShowWindow(window, SW_SHOWNORMAL);
@@ -1741,6 +1737,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_COMMAND => {
             let id = wp.0 & 0xFFFF;
             match id {
+                ID_BROWSING_ENABLED if lp.0 != 0 => {
+                    let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                    with(|a| { a.browsing_enabled = on; a.save_settings(); a.lose_track(); });
+                }
                 ID_MODIFIER if (wp.0 >> 16) == 1 => {
                     let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
                     with(|a| {
@@ -1824,14 +1824,17 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     open_manager(hwnd, ManagerKind::ExcludedApps);
                 }
                 ID_STATS => open_stats(hwnd),
-                ID_BACKUP => {
+                ID_BACKUP_CREATE | ID_BACKUP_RESTORE => {
+                    let restore = id == ID_BACKUP_RESTORE;
                     let backup = data_dir().join("Backup");
-                    let choice = MessageBoxW(hwnd, w!("Yes = restore the saved backup. No = create/update the backup. Cancel = do nothing."), w!("TypoFix backup / restore"), MB_YESNOCANCEL | MB_ICONQUESTION);
+                    let prompt = if restore { "Restore the saved backup? Current settings and personal data will be replaced." } else { "Create or update a backup of your current settings and personal data?" };
+                    if MessageBoxW(hwnd, &HSTRING::from(prompt), w!("TypoFix backup"), MB_YESNO | MB_ICONQUESTION) != IDYES { return LRESULT(0); }
                     with(|a| {
-                        let result = if choice == IDYES { a.profile.restore_from(&backup) } else if choice == IDNO { a.save_settings(); a.profile.backup_to(&backup) } else { return; };
-                        let message = if result.is_ok() { if choice == IDYES { "Backup restored." } else { "Backup created." } } else { "Backup operation failed. Check the TypoFix data folder." };
+                        if !restore { a.save_settings(); }
+                        let result = if restore { a.profile.restore_from(&backup) } else { a.profile.backup_to(&backup) };
+                        let message = if result.is_ok() { if restore { "Backup restored." } else { "Backup created." } } else { "Backup operation failed. Check the TypoFix data folder." };
                         let _ = MessageBoxW(hwnd, &HSTRING::from(message), w!("TypoFix"), MB_OK | if result.is_ok() { MB_ICONINFORMATION } else { MB_ICONERROR });
-                        if result.is_ok() && choice == IDYES { a.dict = load_dictionary(); a.load_settings(); }
+                        if result.is_ok() && restore { a.dict = load_dictionary(); a.load_settings(); }
                     });
                 }
                 ID_SHOW => show(hwnd),
@@ -2035,9 +2038,7 @@ pub fn run() -> Result<()> {
             for name in MODIFIERS { SendMessageW(h, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
             Ok(h)
         };
-        pages[2].push(control(w!("STATIC"), "Suggestion browsing", 0, 94, 180, 24, 0)?);
-        let combo = add_combo(ID_MODIFIER, 90)?; pages[2].push(combo);
-        let key_button = control(w!("BUTTON"), "", 0, 90, 130, 330, ID_KEY)?; pages[2].push(key_button);
+        let browsing_box = control(w!("BUTTON"), "Enable suggestion browsing (tap Shift)", BS_AUTOCHECKBOX, 94, 450, 24, ID_BROWSING_ENABLED)?; pages[2].push(browsing_box);
         pages[2].push(control(w!("STATIC"), "Accept selected suggestion", 0, 174, 180, 24, 0)?);
         let accept_combo = add_combo(ID_ACCEPT_MODIFIER, 170)?; pages[2].push(accept_combo);
         let accept_button = control(w!("BUTTON"), "", 0, 170, 130, 330, ID_ACCEPT_KEY)?; pages[2].push(accept_button);
@@ -2059,7 +2060,8 @@ pub fn run() -> Result<()> {
         pages[4].push(control(w!("BUTTON"), "Open data folder", 0, 92, 220, 264, ID_FILE)?);
         pages[4].push(control(w!("BUTTON"), "Personal dictionary", 0, 144, 220, 24, ID_PERSONAL)?);
         pages[4].push(control(w!("BUTTON"), "You Suck at Typing", 0, 144, 220, 264, ID_STATS)?);
-        pages[4].push(control(w!("BUTTON"), "Backup / Restore", 0, 196, 220, 24, ID_BACKUP)?);
+        pages[4].push(control(w!("BUTTON"), "Backup", 0, 196, 100, 24, ID_BACKUP_CREATE)?);
+        pages[4].push(control(w!("BUTTON"), "Restore", 0, 196, 100, 140, ID_BACKUP_RESTORE)?);
         pages[4].push(control(w!("BUTTON"), "Start logging (new file)", 0, 260, 220, 24, ID_DIAGNOSTICS)?);
         pages[4].push(control(w!("BUTTON"), "Stop logging", 0, 260, 220, 264, ID_STOP_DIAGNOSTICS)?);
         pages[4].push(control(w!("BUTTON"), "Open logs folder", 0, 312, 220, 24, ID_LOG_FILE)?);
@@ -2076,6 +2078,7 @@ pub fn run() -> Result<()> {
             tracks,
             modifier: 0,
             accept_key: TAP,
+            browsing_enabled: true,
             combo,
             key_button,
             capturing: false,
