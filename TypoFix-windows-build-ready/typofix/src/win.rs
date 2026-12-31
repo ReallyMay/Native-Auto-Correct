@@ -547,7 +547,8 @@ impl App {
             [self.checks[1], self.checks[3], self.checks[4], self.checks[5], self.checks[6]];
         for (i, b) in self.boxes.iter().enumerate() {
             unsafe { SendMessageW(*b, BM_SETCHECK, WPARAM(usize::from(self.checks[i])), LPARAM(0)) };
-        }        for (i, t) in self.tracks.iter().enumerate() {
+        }
+        for (i, t) in self.tracks.iter().enumerate() {
             unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
         }
         self.style_popup();
@@ -1096,7 +1097,8 @@ fn send(action: Action, release: bool) {
         let modifiers = [VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU];
         let held_physical = modifiers.into_iter()
             .filter(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0)
-            .map(|vk| vk.0)            .collect::<Vec<_>>();
+            .map(|vk| vk.0)
+            .collect::<Vec<_>>();
         with(|a| a.swallowed_keys.extend(held_physical));
     }
     let mut inputs = if release { releases() } else { Vec::new() };
@@ -1645,7 +1647,8 @@ fn tray(hwnd: HWND, add: bool) {
             hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
             ..Default::default()
         };
-        for (d, c) in data.szTip.iter_mut().zip("TypoFix".encode_utf16()) {            *d = c;
+        for (d, c) in data.szTip.iter_mut().zip("TypoFix".encode_utf16()) {
+            *d = c;
         }
         let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &data);
     }
