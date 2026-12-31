@@ -15,9 +15,11 @@ save the list as `typos.txt`, and put it in the data folder (**Open data folder*
 
 ## Game safety exclusions
 
-TypoFix seeds a default exclusion list for popular PC games that use anti-cheat systems, including Fortnite, VALORANT, League of Legends, Counter-Strike 2, Call of Duty, Apex Legends, PUBG: Battlegrounds, Rainbow Six Siege, Escape from Tarkov, Destiny 2, Rust, DayZ, GTA V, Rocket League, and others. The list uses game executable names and is added once to the user's existing exclusions; it does not overwrite custom entries. Users can review or remove entries in the Excluded Apps manager.
+TypoFix seeds a default exclusion list for popular PC games, including Fortnite, VALORANT, League of Legends, Counter-Strike 2, Call of Duty, Apex Legends, PUBG: Battlegrounds, Rainbow Six Siege, Escape from Tarkov, Destiny 2, Rust, DayZ, GTA V, Rocket League, and others. The list uses game executable names and is added once to the user's existing exclusions; it does not overwrite custom entries. Users can review or remove entries in the Excluded Apps manager.
 
-When an excluded game is the foreground application, TypoFix disables its keyboard hook and text automation. This is a precaution, not a guarantee against bans: anti-cheat policies vary and can change, and some games may prohibit third-party input tools regardless of whether they are active. Players should follow each game's current rules and keep TypoFix closed if uncertain.
+Gaming Safety also checks the running process list for known anti-cheat components (including Easy Anti-Cheat, BattlEye, Riot Vanguard's user-mode service, FACEIT, EA AntiCheat, and several others). When a recognized protected game is foregrounded while one of those components is detected, TypoFix stops processing input, drains any in-flight replacement, and unhooks both its keyboard and mouse hooks. The hooks are restored when the user switches away from that game. The regular excluded-app list remains an additional safeguard.
+
+Detection is best-effort: anti-cheat products can change process names, use kernel drivers without a visible user-mode process, or monitor activity system-wide. The current focus-aware behavior does not guarantee that TypoFix is permitted while an anti-cheat remains active in the background. It is a precaution, not a guarantee against bans. Players should follow each game's current rules and fully quit TypoFix if uncertain.
 
 ## Vocabulary and correction behavior
 
