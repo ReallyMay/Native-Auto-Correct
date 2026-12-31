@@ -65,12 +65,9 @@ begin
   if not UninstallSilent then begin
     case MsgBox(
       'Do you want to save your personal dictionary, You Suck at Typing data, ' +
-      'excluded apps and games, and diagnostic/performance logs before removing Native Auto Correct?' +
-      #13#10 + #13#10 +
-      'Yes: export that data to your Documents folder, then remove the app and its original data.' +
-      #13#10 +
-      'No: remove the app and all of its data.' +
-      #13#10 +
+      'excluded apps and games, and diagnostic/performance logs before removing Native Auto Correct?' + #13#10 + #13#10 +
+      'Yes: export that data to your Documents folder, then remove the app and its original data.' + #13#10 +
+      'No: remove the app and all of its data.' + #13#10 +
       'Cancel: stop uninstalling.',
       mbConfirmation, MB_YESNOCANCEL
     ) of
