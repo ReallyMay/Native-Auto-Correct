@@ -203,6 +203,25 @@ mod tests {
     }
 
     #[test]
+    fn per_word_correction_counts_persist_and_restore() {
+        let dir = temp();
+        let mut profile = Profile::open(&dir);
+        profile.record_word_correction("teh");
+        profile.record_word_correction("teh");
+        profile.record_word_correction("recieve");
+        assert_eq!(Profile::open(&dir).corrected_words.get("teh"), Some(&2));
+        let backup = dir.with_extension("word-count-backup");
+        profile.backup_to(&backup).unwrap();
+        let mut restored = Profile::open(dir.with_extension("restored"));
+        restored.restore_from(&backup).unwrap();
+        assert_eq!(restored.corrected_words.get("teh"), Some(&2));
+        assert_eq!(restored.corrected_words.get("recieve"), Some(&1));
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(backup);
+        let _ = fs::remove_dir_all(dir.with_extension("restored"));
+    }
+
+    #[test]
     fn feedback_and_stats_are_persistent() {
         let dir = temp();
         let mut p = Profile::open(&dir);
