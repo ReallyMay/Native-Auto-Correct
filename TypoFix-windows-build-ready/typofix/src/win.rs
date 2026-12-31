@@ -2092,7 +2092,7 @@ pub fn run() -> Result<()> {
         }
 
         // Typing: core correction and learning preferences.
-        let mut boxes = [HWND::default(); 10];
+        let mut boxes = [HWND::default(); 11];
         for i in 0..9 {
             boxes[i] = control(w!("BUTTON"), CHECKS[i].1, BS_AUTOCHECKBOX, 66 + i as i32 * 42, 470, 24, i + 1)?;
             pages[0].push(boxes[i]);
