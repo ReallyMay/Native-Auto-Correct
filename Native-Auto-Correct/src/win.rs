@@ -33,6 +33,7 @@ const REPLAY: usize = OURS + 1; // a key we held back and are typing again
 const REPLAY_PICK: usize = OURS + 3; // a deferred suggestion shortcut; preserve its key identity
 const DONE: usize = OURS + 2; // marks the end of a correction
 const WM_TRAY: u32 = WM_APP + 1;
+static APP_ICON_HANDLE: AtomicIsize = AtomicIsize::new(0);
 const WM_REFRESH: u32 = WM_APP + 2;
 const WM_DOWNLOADED: u32 = WM_APP + 3;
 const ID_DOWNLOAD: usize = 100;
@@ -1690,6 +1691,28 @@ unsafe extern "system" fn manager_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+unsafe fn app_icon() -> HICON {
+    let cached = APP_ICON_HANDLE.load(Ordering::Relaxed);
+    if cached != 0 {
+        return HICON(cached as *mut _);
+    }
+
+    // Load the same NAC thumbnail used by the project as an embedded PNG icon.
+    // Windows supports PNG-compressed icon image data through CreateIconFromResourceEx.
+    let png = include_bytes!("../assets/NAC-thumbnail.png");
+    let icon = CreateIconFromResourceEx(
+        png.as_ptr(),
+        png.len() as u32,
+        BOOL(1),
+        0x0003_0000,
+        0,
+        0,
+        LR_DEFAULTCOLOR,
+    ).unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default());
+    APP_ICON_HANDLE.store(icon.0 as isize, Ordering::Relaxed);
+    icon
+}
+
 fn tray(hwnd: HWND, add: bool) {
     unsafe {
         let mut data = NOTIFYICONDATAW {
@@ -1698,7 +1721,7 @@ fn tray(hwnd: HWND, add: bool) {
             uID: 1,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: app_icon(),
             ..Default::default()
         };
         for (d, c) in data.szTip.iter_mut().zip("Native Auto Correct".encode_utf16()) {
@@ -2056,6 +2079,7 @@ pub fn run() -> Result<()> {
             RegisterClassW(&WNDCLASSW {
                 lpfnWndProc: Some(proc_),
                 hInstance: instance,
+                hIcon: app_icon(),
                 lpszClassName: class,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 hbrBackground: HBRUSH((brush.0 + 1) as isize as *mut _),
