@@ -12,7 +12,7 @@ The executable is `native-auto-correct.exe`. Keep it alongside the bundled dicti
 
 ## Build locally
 
-Install the stable Rust toolchain, then run from `TypoFix-windows-build-ready/typofix`:
+Install the stable Rust toolchain, then run from `Native-Auto-Correct`:
 
 ```powershell
 cargo build --locked --release
