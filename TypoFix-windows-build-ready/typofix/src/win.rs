@@ -156,7 +156,7 @@ struct App {
     window: HWND,
     popup: HWND,
     status: HWND,
-    boxes: [HWND; 10],
+    boxes: [HWND; 11],
     browsing_box: HWND,
     suggestions: Vec<String>,
     last_fg: HWND,
@@ -739,7 +739,7 @@ impl App {
             .any(|name| name.eq_ignore_ascii_case(&self.foreground_process));
         // Strict mode is optional: it stays unhooked for the entire anti-cheat
         // session. Focus-aware mode (the default) suspends only in known games.
-        let should_suspend = self.anti_cheat_active && (protected_game_focused || self.checks[9]);
+        let should_suspend = self.anti_cheat_active && (protected_game_focused || self.checks[10]);
 
         if should_suspend {
             if !self.gaming_suspended {
