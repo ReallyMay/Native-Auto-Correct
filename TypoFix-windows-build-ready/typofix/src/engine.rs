@@ -363,6 +363,7 @@ fn match_case(typed: &str, fix: &str) -> String {
 pub struct Options {
     pub autocorrect: bool,
     pub punctuation: bool,
+    pub double_space_period: bool,
     pub capitalization: bool,
     pub period_on_enter: bool,
     pub fallback: bool,
@@ -370,7 +371,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { autocorrect: true, punctuation: true, capitalization: true, period_on_enter: false, fallback: false }
+        Options { autocorrect: true, punctuation: true, double_space_period: true, capitalization: true, period_on_enter: false, fallback: false }
     }
 }
 
@@ -592,7 +593,7 @@ impl Engine {
             self.accepted_feedback = true;
             return replace(1, " ".into());
         }
-        if c == ' ' && after_word && self.opts.punctuation && !self.hold && !self.suppress_autocorrect && !self.blind {
+        if c == ' ' && after_word && self.opts.double_space_period && !self.hold && !self.suppress_autocorrect && !self.blind {
             self.edit(1, ". ");
             return replace(1, ". ".into());
         }
