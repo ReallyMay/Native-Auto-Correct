@@ -637,7 +637,8 @@ impl Engine {
             }
         }
         let changed = !self.hold && (back != typed.chars().count() || new != typed);
-        let corrected_word = (changed && !typed.is_empty() && new != typed).then(|| typed.clone());
+        let corrected_output: String = new.chars().take_while(|c| is_word_char(*c)).collect();
+        let corrected_word = (changed && !typed.is_empty() && corrected_output != typed).then(|| typed.clone());
         self.reset();
         self.correction_feedback = corrected_word;
         self.start = true;
