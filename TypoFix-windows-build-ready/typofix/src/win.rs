@@ -410,6 +410,8 @@ const TCM_INSERTITEMW: u32 = 0x133E;
 const TCM_GETCURSEL: u32 = 0x130B;
 const TCN_SELCHANGE: i32 = -551;
 const TTM_ADDTOOLW: u32 = WM_USER + 50;
+const TTM_SETDELAYTIME: u32 = WM_USER + 3;
+const TTM_SETMAXTIPWIDTH: u32 = WM_USER + 24;
 const TTF_IDISHWND: u32 = 0x0001;
 const TTF_SUBCLASS: u32 = 0x0010;
 
@@ -584,7 +586,7 @@ impl App {
         unsafe {
             SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
             for (i, button) in self.suggestion_buttons.iter().enumerate() {
-                let label = if self.suggestion_capturing == Some(i) { format!("Press key for suggestion {}", i + 1) } else { key_name(self.suggestion_keys[i]) };
+                let label = if self.suggestion_capturing == Some(i) { format!("Press key for suggestion {}", i + 1) } else { key_name(self.suggestion_keys[i]).trim_start_matches("+ ").to_string() };
                 let _ = SetWindowTextW(*button, &HSTRING::from(label));
                 let _ = EnableWindow(*button, self.browsing_enabled);
             }
@@ -2055,7 +2057,7 @@ pub fn run() -> Result<()> {
         let border = if dark_mode() { rgb(0x454545) } else { rgb(0xDADADA) };
         let _ = DwmSetWindowAttribute(popup, DWMWA_BORDER_COLOR, (&border as *const COLORREF).cast(), 4);
 
-        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_WIN95_CLASSES });
         let font = GetStockObject(DEFAULT_GUI_FONT);
         let control = |class: PCWSTR, text: &str, style: i32, y: i32, width: i32, x: i32, id: usize| -> Result<HWND> {
             let h = CreateWindowExW(Default::default(), class, &HSTRING::from(text), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style as u32), s(x), s(y), s(width), s(26), window, HMENU(id as *mut _), instance, None)?;
@@ -2154,6 +2156,9 @@ pub fn run() -> Result<()> {
             window, None, instance, None
         ).unwrap_or_default();
         let mut tooltip_text = Vec::new();
+        SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(3), LPARAM(200));
+        SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(0), LPARAM(6000));
+        SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, WPARAM(0), LPARAM(s(360) as isize));
         let descriptions = [
             ("Enabled", "Turns TypoFix input processing on or off."),
             ("Replace misspelled words", "Automatically replaces high-confidence spelling mistakes as you type."),
@@ -2200,8 +2205,11 @@ pub fn run() -> Result<()> {
             attach_tooltip(tooltip, window, track, descriptions[11 + i].1, &mut tooltip_text);
         }
         attach_tooltip(tooltip, window, position_combo, descriptions[14].1, &mut tooltip_text);
-        attach_tooltip(tooltip, window, browsing_combo, descriptions[11].1, &mut tooltip_text);
-        for button in suggestion_buttons { attach_tooltip(tooltip, window, button, descriptions[12].1, &mut tooltip_text); }
+        attach_tooltip(tooltip, window, browsing_combo, "Select the modifier used with the three suggestion keys. Tapping this modifier by itself cycles the highlighted suggestion.", &mut tooltip_text);
+        for (i, button) in suggestion_buttons.iter().enumerate() {
+            let help = format!("Key used with the selected modifier to choose suggestion {} directly.", i + 1);
+            attach_tooltip(tooltip, window, *button, &help, &mut tooltip_text);
+        }
         attach_tooltip(tooltip, window, accept_combo, descriptions[15].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, accept_button, descriptions[15].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, emoji_combo, descriptions[16].1, &mut tooltip_text);
@@ -2244,7 +2252,7 @@ pub fn run() -> Result<()> {
             suggestion_keys: [b'1' as u16, b'2' as u16, b'3' as u16],
             suggestion_buttons,
             suggestion_capturing: None,
-            combo: HWND::default(),
+            combo: browsing_combo,
             key_button: HWND::default(),
             capturing: false,
             emoji_modifier: 0,
