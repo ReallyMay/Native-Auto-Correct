@@ -150,6 +150,7 @@ struct App {
     popup: HWND,
     status: HWND,
     boxes: [HWND; 10],
+    browsing_box: HWND,
     suggestions: Vec<String>,
     last_fg: HWND,
     excluded_now: bool,
@@ -568,6 +569,7 @@ impl App {
         for (i, b) in self.boxes.iter().enumerate() {
             unsafe { SendMessageW(*b, BM_SETCHECK, WPARAM(usize::from(self.checks[i])), LPARAM(0)) };
         }
+        unsafe { SendMessageW(self.browsing_box, BM_SETCHECK, WPARAM(usize::from(self.browsing_enabled)), LPARAM(0)); }
         for (i, t) in self.tracks.iter().enumerate() {
             unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
         }
@@ -2188,6 +2190,7 @@ pub fn run() -> Result<()> {
             popup,
             status,
             boxes,
+            browsing_box,
             suggestions: Vec::new(),
             last_fg: HWND::default(),
             excluded_now: true,
