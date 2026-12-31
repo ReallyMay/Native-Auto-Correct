@@ -95,7 +95,7 @@ const KNOWN_ANTICHEAT_PROCESSES: &[&str] = &[
     "xigncode3.exe", "xhunter1.exe", "pnkbstrA.exe", "pnkbstrB.exe",
 ];
 
-const CHECKS: [(&str, &str); 9] = [
+const CHECKS: [(&str, &str); 10] = [
     ("enabled", "Enabled"),
     ("autocorrect", "Replace misspelled words"),
     ("suggestions", "Show suggestions"),
@@ -105,6 +105,7 @@ const CHECKS: [(&str, &str); 9] = [
     ("fallback", "Use the top suggestion for unknown words"),
     ("learn_rejected_words", "Learn words when I reject a correction"),
     ("disable_native_autocorrect", "Disable Windows built-in autocorrect"),
+    ("strict_anticheat", "Strict Gaming Safety: stay suspended while anti-cheat runs"),
 ];
 
 const DEFAULT_EXCLUDE: &str = "windowsterminal.exe,cmd.exe,powershell.exe,pwsh.exe,conhost.exe,code.exe,devenv.exe,keepass.exe,keepassxc.exe,1password.exe,bitwarden.exe,mstsc.exe";
@@ -117,7 +118,7 @@ const DEFAULT_GAME_EXCLUDE: &str = "FortniteClient-Win64-Shipping.exe,VALORANT-W
 struct App {
     engine: Engine,
     dict: Dictionary,
-    checks: [bool; 9],
+    checks: [bool; 10],
     sliders: [i32; 3],
     tracks: [HWND; 3],
     modifier: usize,
@@ -144,7 +145,7 @@ struct App {
     window: HWND,
     popup: HWND,
     status: HWND,
-    boxes: [HWND; 9],
+    boxes: [HWND; 10],
     suggestions: Vec<String>,
     last_fg: HWND,
     excluded_now: bool,
@@ -675,7 +676,9 @@ impl App {
 
         let protected_game_focused = DEFAULT_GAME_EXCLUDE.split(',')
             .any(|name| name.eq_ignore_ascii_case(&self.foreground_process));
-        let should_suspend = self.anti_cheat_active && protected_game_focused;
+        // Strict mode is optional: it stays unhooked for the entire anti-cheat
+        // session. Focus-aware mode (the default) suspends only in known games.
+        let should_suspend = self.anti_cheat_active && (protected_game_focused || self.checks[9]);
 
         if should_suspend {
             if !self.gaming_suspended {
@@ -1744,7 +1747,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
                     with(|a| { a.load_settings(); a.popup_position = choice.min(2); a.apply(); a.save_settings(); });
                 }
-                1..=9 if lp.0 != 0 => {
+                1..=10 if lp.0 != 0 => {
                     let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
                     with(|a| {
                         a.load_settings(); // keep hand edits to the file
@@ -1941,10 +1944,11 @@ pub fn run() -> Result<()> {
         control(w!("BUTTON"), "Start logging (new file)", 0, 588, 140, 16, ID_DIAGNOSTICS)?;
         control(w!("BUTTON"), "Stop logging", 0, 588, 140, 164, ID_STOP_DIAGNOSTICS)?;
         control(w!("BUTTON"), "Open logs folder", 0, 616, 140, 16, ID_LOG_FILE)?;
-        let mut boxes = [HWND::default(); 9];
-        for (i, (_, label)) in CHECKS.iter().enumerate() {
+        let mut boxes = [HWND::default(); 10];
+        for (i, (_, label)) in CHECKS.iter().enumerate().take(9) {
             boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
         }
+        boxes[9] = HWND::default(); // strict-mode checkbox is created with the lower safety notice below
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
         let mut tracks = [HWND::default(); 3];
         for (i, &(_, label, low, high)) in SLIDERS.iter().enumerate() {
@@ -1982,13 +1986,14 @@ pub fn run() -> Result<()> {
         control(w!("BUTTON"), "You Suck at Typing", 0, 558, 140, 16, ID_STATS)?;
         control(w!("BUTTON"), "Backup / Restore", 0, 558, 140, 164, ID_BACKUP)?;
         control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 644, 346, 16, 0)?;
-        control(w!("STATIC"), "Anti-cheat compatibility is not guaranteed. Exclude protected apps/games.", 0, 666, 346, 16, 0)?;
+        let strict_box = control(w!("BUTTON"), CHECKS[9].1, BS_AUTOCHECKBOX, 666, 346, 16, 10)?;
+        boxes[9] = strict_box;
         let status = control(w!("STATIC"), "", 0, 694, 346, 16, 0)?;
 
         let mut app = App {
             engine: Engine::default(),
             dict: load_dictionary(),
-            checks: [true, true, true, true, true, true, false, true, false],
+            checks: [true, true, true, true, true, true, false, true, false, false],
             sliders: [100, 100, 100],
             tracks,
             modifier: 0,
