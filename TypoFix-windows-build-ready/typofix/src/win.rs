@@ -75,6 +75,9 @@ const ID_EMOJI_KEY: usize = 33;
 const ID_POSITION: usize = 34;
 const ID_ACCEPT_MODIFIER: usize = 35;
 const ID_ACCEPT_KEY: usize = 36;
+const ID_SUGGESTION_KEY_1: usize = 37;
+const ID_SUGGESTION_KEY_2: usize = 38;
+const ID_SUGGESTION_KEY_3: usize = 39;
 const CB_ADD: u32 = 0x143;
 const CB_GET: u32 = 0x147;
 const CB_SET: u32 = 0x14E;
@@ -127,6 +130,9 @@ struct App {
     modifier: usize,
     accept_key: u16,
     browsing_enabled: bool,
+    suggestion_keys: [u16; 3],
+    suggestion_buttons: [HWND; 3],
+    suggestion_capturing: Option<usize>,
     combo: HWND,
     key_button: HWND,
     capturing: bool, // waiting for the user to press their new key
@@ -493,8 +499,10 @@ impl App {
                 self.checks[i] = v.trim() == "1";
             } else if k.trim() == "suggestion_browsing" {
                 self.browsing_enabled = v.trim() == "1";
-            } else if k.trim() == "accept_mod" || k.trim() == "accept_key" {
-                // Legacy browsing bindings are ignored; browsing is a fixed Shift tap.
+            } else if k.trim() == "accept_mod" {
+                self.modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
+            } else if let Some(index) = ["suggestion_key_1", "suggestion_key_2", "suggestion_key_3"].iter().position(|name| *name == k.trim()) {
+                self.suggestion_keys[index] = v.trim().parse().unwrap_or((b'1' + index as u8) as u16);
             } else if k.trim() == "emoji_mod" {
                 self.emoji_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
             } else if k.trim() == "emoji_key" {
@@ -545,7 +553,7 @@ impl App {
         for (i, c) in SLIDERS.iter().enumerate() {
             out += &format!("{}={}\n", c.0, self.sliders[i]);
         }
-        out += &format!("suggestion_browsing={}\n", u8::from(self.browsing_enabled));
+        out += &format!("suggestion_browsing={}\naccept_mod={}\nsuggestion_key_1={}\nsuggestion_key_2={}\nsuggestion_key_3={}\n", u8::from(self.browsing_enabled), MODIFIERS[self.modifier], self.suggestion_keys[0], self.suggestion_keys[1], self.suggestion_keys[2]);
         out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
         out += &format!("suggest_accept_mod={}\nsuggest_accept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
         out += &format!("diagnostics={}\n", u8::from(self.diagnostics));
@@ -556,10 +564,8 @@ impl App {
     }
 
     fn bindings_conflict(&self) -> bool {
-        // Browsing is either a modifier tap (TAP) or a modifier+key chord.
-        // Acceptance is always a modifier+key chord. Warn only when both
-        // resolve to the same physical trigger.
-        self.modifier == self.accept_modifier && self.accept_accept_key == (match self.modifier { 0 => VK_SHIFT.0, 1 => VK_CONTROL.0, 2 => VK_MENU.0, _ => 0 })
+        // Warn if a suggestion-selection binding conflicts with acceptance.
+        self.modifier == self.accept_modifier && self.suggestion_keys.contains(&self.accept_accept_key)
     }
 
     fn apply(&mut self) {
@@ -574,11 +580,15 @@ impl App {
             unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
         }
         self.style_popup();
-        // a bare key needs to be something; Tab is the usual choice
-        self.modifier = 0;
-        self.accept_key = TAP; // fixed Shift-tap browsing; no user key binding
-        NUMBERED.store(is_number(self.accept_key), Ordering::Relaxed);
+        NUMBERED.store(false, Ordering::Relaxed);
         unsafe {
+            SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
+            for (i, button) in self.suggestion_buttons.iter().enumerate() {
+                let label = if self.suggestion_capturing == Some(i) { format!("Press key for suggestion {}", i + 1) } else { key_name(self.suggestion_keys[i]) };
+                let _ = SetWindowTextW(*button, &HSTRING::from(label));
+                let _ = EnableWindow(*button, self.browsing_enabled);
+            }
+            let _ = EnableWindow(self.combo, self.browsing_enabled);
             SendMessageW(self.emoji_combo, CB_SET, WPARAM(self.emoji_modifier), LPARAM(0));
             SendMessageW(self.position_combo, CB_SET, WPARAM(self.popup_position), LPARAM(0));
             SendMessageW(self.accept_combo, CB_SET, WPARAM(self.accept_modifier), LPARAM(0));
@@ -655,23 +665,15 @@ impl App {
         (None, false)
     }
 
-    /// Records the next key as the new shortcut.
-    fn capture(&mut self, vk: VIRTUAL_KEY) {
-        self.capturing = false;
-        self.accept_key = if vk == VK_ESCAPE {
-            TAP
-        } else if is_number(vk.0) {
-            '1' as u16
-        } else {
-            vk.0
-        };
+    /// Captures one of the three direct suggestion-selection keys.
+    fn capture_suggestion(&mut self, index: usize, vk: VIRTUAL_KEY) {
+        self.suggestion_capturing = None;
+        if index < 3 {
+            self.suggestion_keys[index] = if vk == VK_ESCAPE { (b'1' + index as u8) as u16 } else { vk.0 };
+        }
         self.apply();
         self.save_settings();
-        let shifted_number = self.modifier == 0 && is_number(self.accept_key);
-        let note = if shifted_number { "Note: Shift+1 will no longer type ! while words show." } else { "Shortcut saved." };
-        unsafe {
-            let _ = SetWindowTextW(self.status, &HSTRING::from(note));
-        }
+        unsafe { let _ = SetWindowTextW(self.status, w!("Suggestion key saved.")); }
     }
 
     fn capture_accept(&mut self, vk: VIRTUAL_KEY) {
@@ -766,7 +768,8 @@ impl App {
         // The browsing and acceptance bindings share a modifier family: either
         // configured suggestion modifier may accompany either suggestion key.
         let suggestion_modifier_ok = modifier_ok || accept_modifier_ok;
-        let is_pick = (self.browsing_enabled && vk.0 == self.accept_accept_key && suggestion_modifier_ok)
+        let is_pick = (self.browsing_enabled && ((vk.0 == self.accept_accept_key && suggestion_modifier_ok)
+            || (self.suggestion_keys.contains(&vk.0) && modifier_ok)))
             || (vk.0 == self.emoji_accept_key && emoji_modifier_ok);
         if is_pick {
             // Preserve the virtual key: replaying its Unicode character would type
@@ -793,6 +796,14 @@ impl App {
         const PASS: (Action, bool) = (Action::Pass, false);
         let vk = VIRTUAL_KEY(k.vkCode as u16);
         let replay_pick = k.dwExtraInfo == REPLAY_PICK;
+        if let Some(index) = self.suggestion_capturing.filter(|_| !is_modifier(vk)) {
+            if unsafe { GetForegroundWindow() } == self.window {
+                self.capture_suggestion(index, vk);
+                return (Action::Pass, true);
+            }
+            self.suggestion_capturing = None;
+            self.apply();
+        }
         if self.accept_capturing && !is_modifier(vk) {
             if unsafe { GetForegroundWindow() } == self.window {
                 self.capture_accept(vk);
@@ -871,9 +882,8 @@ impl App {
                 }
             }
         }
-        let number = if is_number(self.accept_key) { (vk.0 as usize).checked_sub('1' as usize).filter(|&n| n < 3) } else { None };
-        let wanted = number.or((self.accept_key != TAP && vk.0 == self.accept_key).then_some(0));
-        if let Some(n) = wanted.filter(|_| suggestion_modifier_ok || replay_pick) {
+        let wanted = self.browsing_enabled.then(|| self.suggestion_keys.iter().position(|key| *key == vk.0)).flatten();
+        if let Some(n) = wanted.filter(|_| modifier_ok || replay_pick) {
             if let Some(a) = self.choose(n) {
                 self.release = true;
                 return (a, true);
@@ -1810,11 +1820,11 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         a.save_settings();
                     });
                 }
-                ID_KEY => {
+                ID_SUGGESTION_KEY_1 | ID_SUGGESTION_KEY_2 | ID_SUGGESTION_KEY_3 => {
+                    let index = (id - ID_SUGGESTION_KEY_1) as usize;
                     with(|a| {
-                        a.capturing = true;
+                        a.suggestion_capturing = Some(index);
                         a.apply();
-                        // keep Space or Enter from pressing the button again
                         let _ = SetFocus(a.window);
                     });
                 }
@@ -2098,14 +2108,23 @@ pub fn run() -> Result<()> {
             for name in MODIFIERS { SendMessageW(h, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
             Ok(h)
         };
-        let browsing_box = control(w!("BUTTON"), "Enable suggestion browsing (tap Shift)", BS_AUTOCHECKBOX, 94, 450, 24, ID_BROWSING_ENABLED)?; pages[2].push(browsing_box);
-        pages[2].push(control(w!("STATIC"), "Accept selected suggestion", 0, 174, 180, 24, 0)?);
-        let accept_combo = add_combo(ID_ACCEPT_MODIFIER, 170)?; pages[2].push(accept_combo);
-        let accept_button = control(w!("BUTTON"), "", 0, 170, 130, 330, ID_ACCEPT_KEY)?; pages[2].push(accept_button);
-        pages[2].push(control(w!("STATIC"), "Emoji shortcut", 0, 254, 180, 24, 0)?);
-        let emoji_combo = add_combo(ID_EMOJI_MODIFIER, 250)?; pages[2].push(emoji_combo);
-        let emoji_key_button = control(w!("BUTTON"), "", 0, 250, 130, 330, ID_EMOJI_KEY)?; pages[2].push(emoji_key_button);
-        pages[2].push(control(w!("STATIC"), "Enter accepts the highlighted suggestion by default.", 0, 326, 450, 24, 0)?);
+        let browsing_box = control(w!("BUTTON"), "Enable keyboard suggestion browsing", BS_AUTOCHECKBOX, 78, 450, 24, ID_BROWSING_ENABLED)?; pages[2].push(browsing_box);
+        pages[2].push(control(w!("STATIC"), "Modifier for suggestion keys", 0, 126, 180, 24, 0)?);
+        let browsing_combo = add_combo(ID_MODIFIER, 122)?; pages[2].push(browsing_combo);
+        pages[2].push(control(w!("STATIC"), "Keys for suggestions 1–3", 0, 166, 180, 24, 0)?);
+        let suggestion_buttons = [
+            control(w!("BUTTON"), "1", 0, 162, 86, 230, ID_SUGGESTION_KEY_1)?,
+            control(w!("BUTTON"), "2", 0, 162, 86, 326, ID_SUGGESTION_KEY_2)?,
+            control(w!("BUTTON"), "3", 0, 162, 86, 422, ID_SUGGESTION_KEY_3)?,
+        ];
+        pages[2].extend(suggestion_buttons);
+        pages[2].push(control(w!("STATIC"), "Accept selected suggestion", 0, 222, 180, 24, 0)?);
+        let accept_combo = add_combo(ID_ACCEPT_MODIFIER, 218)?; pages[2].push(accept_combo);
+        let accept_button = control(w!("BUTTON"), "", 0, 218, 130, 330, ID_ACCEPT_KEY)?; pages[2].push(accept_button);
+        pages[2].push(control(w!("STATIC"), "Emoji shortcut", 0, 286, 180, 24, 0)?);
+        let emoji_combo = add_combo(ID_EMOJI_MODIFIER, 282)?; pages[2].push(emoji_combo);
+        let emoji_key_button = control(w!("BUTTON"), "", 0, 282, 130, 330, ID_EMOJI_KEY)?; pages[2].push(emoji_key_button);
+        pages[2].push(control(w!("STATIC"), "Enter accepts the highlighted suggestion by default.", 0, 346, 450, 24, 0)?);
 
         // Safety: Windows autocorrect and game / anti-cheat protections.
         boxes[8] = control(w!("BUTTON"), CHECKS[8].1, BS_AUTOCHECKBOX, 92, 470, 24, 9)?;
@@ -2146,7 +2165,9 @@ pub fn run() -> Result<()> {
             ("Learn words when I reject a correction", "Adds words you keep after rejecting a correction to your personal dictionary."),
             ("Disable Windows built-in autocorrect", "Turns off Windows autocorrect to avoid competing replacements. Restart open apps to apply."),
             ("Strict Gaming Safety: stay suspended while anti-cheat runs", "Keeps TypoFix input hooks suspended while a recognized anti-cheat process is running."),
-            ("Enable suggestion browsing (tap Shift)", "When enabled, tap Shift to move through suggestions. When disabled, keyboard browsing and acceptance are disabled; select suggestions with your mouse."),
+            ("Enable keyboard suggestion browsing", "When enabled, tap the selected modifier to cycle suggestions, or press the modifier plus one of the three configured keys to choose that suggestion. When disabled, keyboard suggestion browsing and acceptance are turned off; use the mouse."),
+            ("Modifier for suggestion keys", "Choose the modifier used with the three suggestion-selection keys. This also controls tap-to-cycle."),
+            ("Keys for suggestions 1–3", "Set a separate key for each of the three visible suggestions. Press a button, then press the key you want to assign."),
             ("Box size", "Changes the size of the suggestion popup."),
             ("Word suggestion opacity", "Adjusts how transparent the word suggestion popup appears."),
             ("Emoji opacity", "Adjusts how transparent the emoji suggestion popup appears."),
@@ -2179,6 +2200,8 @@ pub fn run() -> Result<()> {
             attach_tooltip(tooltip, window, track, descriptions[11 + i].1, &mut tooltip_text);
         }
         attach_tooltip(tooltip, window, position_combo, descriptions[14].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, browsing_combo, descriptions[11].1, &mut tooltip_text);
+        for button in suggestion_buttons { attach_tooltip(tooltip, window, button, descriptions[12].1, &mut tooltip_text); }
         attach_tooltip(tooltip, window, accept_combo, descriptions[15].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, accept_button, descriptions[15].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, emoji_combo, descriptions[16].1, &mut tooltip_text);
@@ -2218,6 +2241,9 @@ pub fn run() -> Result<()> {
             modifier: 0,
             accept_key: TAP,
             browsing_enabled: true,
+            suggestion_keys: [b'1' as u16, b'2' as u16, b'3' as u16],
+            suggestion_buttons,
+            suggestion_capturing: None,
             combo: HWND::default(),
             key_button: HWND::default(),
             capturing: false,
