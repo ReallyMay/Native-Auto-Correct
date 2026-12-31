@@ -815,10 +815,10 @@ mod tests {
 
     #[test]
     fn personal_words_and_rejected_fixes_change_suggestions() {
-        let d = dict().with_profile(vec!["TypoFix".to_string()], vec!["teh->the".to_string()]);
+        let d = dict().with_profile(vec!["Native Auto Correct".to_string()], vec!["teh->the".to_string()]);
         assert_eq!(d.suggest("teh"), ["the"]);
         assert!(d.fix("teh").is_none());
-        assert!(d.suggest("TypoFix").is_empty());
+        assert!(d.suggest("Native Auto Correct").is_empty());
     }
 
     #[test]
