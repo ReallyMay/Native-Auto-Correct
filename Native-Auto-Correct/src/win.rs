@@ -7,6 +7,7 @@ use crate::layout;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::os::windows::ffi::OsStrExt;
 use std::io::Write;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::OnceLock;
@@ -50,6 +51,7 @@ const ID_STOP_DIAGNOSTICS: usize = 110;
 const ID_BACKUP_CREATE: usize = 111;
 const ID_BACKUP_RESTORE: usize = 112;
 const ID_BROWSING_ENABLED: usize = 113;
+const ID_STARTUP_ENABLED: usize = 114;
 const ID_MANAGER_ENTRY: usize = 201;
 const ID_MANAGER_PATH: usize = 202;
 const ID_MANAGER_LIST: usize = 203;
@@ -159,6 +161,8 @@ struct App {
     status: HWND,
     boxes: [HWND; 11],
     browsing_box: HWND,
+    startup_box: HWND,
+    run_at_startup: bool,
     suggestions: Vec<String>,
     last_fg: HWND,
     excluded_now: bool,
@@ -508,6 +512,8 @@ impl App {
                 self.checks[i] = v.trim() == "1";
                 if i == 3 { legacy_punctuation_value = self.checks[i]; }
                 if i == 4 { saw_double_space_setting = true; }
+            } else if k.trim() == "run_at_startup" {
+                self.run_at_startup = v.trim() == "1";
             } else if k.trim() == "suggestion_browsing" {
                 self.browsing_enabled = v.trim() == "1";
             } else if k.trim() == "accept_mod" {
@@ -568,7 +574,7 @@ impl App {
         out += &format!("suggestion_browsing={}\naccept_mod={}\nsuggestion_key_1={}\nsuggestion_key_2={}\nsuggestion_key_3={}\n", u8::from(self.browsing_enabled), MODIFIERS[self.modifier], self.suggestion_keys[0], self.suggestion_keys[1], self.suggestion_keys[2]);
         out += &format!("emoji_mod={}\nemoji_key={}\npopup_position={}\n", MODIFIERS[self.emoji_modifier], self.emoji_accept_key, self.popup_position);
         out += &format!("suggest_accept_mod={}\nsuggest_accept_key={}\n", MODIFIERS[self.accept_modifier], self.accept_accept_key);
-        out += &format!("diagnostics={}\n", u8::from(self.diagnostics));
+        out += &format!("diagnostics={}\nrun_at_startup={}\n", u8::from(self.diagnostics), u8::from(self.run_at_startup));
         out += &format!("exclude={}\n", self.exclude.join(","));
         let dir = data_dir();
         let _ = std::fs::write(dir.join("settings.ini"), out);
@@ -587,7 +593,10 @@ impl App {
         for (i, b) in self.boxes.iter().enumerate() {
             unsafe { SendMessageW(*b, BM_SETCHECK, WPARAM(usize::from(self.checks[i])), LPARAM(0)) };
         }
-        unsafe { SendMessageW(self.browsing_box, BM_SETCHECK, WPARAM(usize::from(self.browsing_enabled)), LPARAM(0)); }
+        unsafe {
+            SendMessageW(self.browsing_box, BM_SETCHECK, WPARAM(usize::from(self.browsing_enabled)), LPARAM(0));
+            SendMessageW(self.startup_box, BM_SETCHECK, WPARAM(usize::from(self.run_at_startup)), LPARAM(0));
+        }
         for (i, t) in self.tracks.iter().enumerate() {
             unsafe { SendMessageW(*t, TB_SETPOS, WPARAM(1), LPARAM(self.sliders[i] as isize)) };
         }
@@ -1342,6 +1351,34 @@ fn set_native_autocorrect(disabled: bool) -> bool {
     }
 }
 
+/// Adds or removes the per-user Windows sign-in startup entry.
+/// Keep the executable path as UTF-16 so non-ASCII usernames work correctly.
+fn set_run_at_startup(enabled: bool) -> bool {
+    unsafe {
+        if enabled {
+            let Ok(executable) = std::env::current_exe() else { return false; };
+            let mut command = vec![34u16];
+            command.extend(executable.as_os_str().encode_wide());
+            command.extend([34u16, 0]);
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                w!("Native Auto Correct"),
+                REG_SZ.0,
+                Some(command.as_ptr().cast()),
+                (command.len() * std::mem::size_of::<u16>()) as u32,
+            ).0 == 0
+        } else {
+            let result = RegDeleteKeyValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                w!("Native Auto Correct"),
+            );
+            result.0 == 0 || result.0 == 2 || result.0 == 3
+        }
+    }
+}
+
 /// Windows colours are written blue-green-red.
 const fn rgb(v: u32) -> COLORREF {
     COLORREF(((v & 0xFF) << 16) | (v & 0xFF00) | (v >> 16))
@@ -1867,6 +1904,21 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_COMMAND => {
             let id = wp.0 & 0xFFFF;
             match id {
+                ID_STARTUP_ENABLED if lp.0 != 0 => {
+                    let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
+                    with(|a| {
+                        if set_run_at_startup(on) {
+                            a.run_at_startup = on;
+                            a.apply();
+                            a.save_settings();
+                            let message = if on { "Native Auto Correct will start when you sign in to Windows." } else { "Automatic startup has been disabled." };
+                            let _ = SetWindowTextW(a.status, &HSTRING::from(message));
+                        } else {
+                            a.apply();
+                            let _ = SetWindowTextW(a.status, w!("Could not update the Windows startup setting."));
+                        }
+                    });
+                }
                 ID_BROWSING_ENABLED if lp.0 != 0 => {
                     let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
                     with(|a| { a.browsing_enabled = on; a.apply(); a.save_settings(); a.lose_track(); });
@@ -2207,6 +2259,8 @@ pub fn run() -> Result<()> {
         pages[4].push(control(w!("BUTTON"), "Start logging (new file)", 0, 260, 220, 24, ID_DIAGNOSTICS)?);
         pages[4].push(control(w!("BUTTON"), "Stop logging", 0, 260, 220, 264, ID_STOP_DIAGNOSTICS)?);
         pages[4].push(control(w!("BUTTON"), "Open logs folder", 0, 312, 220, 24, ID_LOG_FILE)?);
+        let startup_box = control(w!("BUTTON"), "Run Native Auto Correct when Windows starts", BS_AUTOCHECKBOX, 370, 450, 24, ID_STARTUP_ENABLED)?;
+        pages[4].push(startup_box);
 
         let privacy = control(w!("STATIC"), "Privacy: keystrokes are processed locally; optional word resources are downloaded only on request.", 0, 510, 500, 20, 0)?;
         let status = control(w!("STATIC"), "", 0, 538, 500, 20, 0)?;
@@ -2250,6 +2304,7 @@ pub fn run() -> Result<()> {
             ("Start logging (new file)", "Starts optional input-event and performance diagnostics. Typed text is not logged."),
             ("Stop logging", "Stops diagnostics and saves the current log files."),
             ("Open logs folder", "Opens the folder containing diagnostic logs."),
+            ("Run Native Auto Correct when Windows starts", "Starts Native Auto Correct automatically when you sign in to this Windows account. Turn this off to remove its startup entry."),
             ("Edit excluded apps and games", "Manage applications where Native Auto Correct should not process input."),
         ];
         for page in &pages {
@@ -2347,11 +2402,14 @@ pub fn run() -> Result<()> {
             status,
             boxes,
             browsing_box,
+            startup_box,
+            run_at_startup: false,
             suggestions: Vec::new(),
             last_fg: HWND::default(),
             excluded_now: true,
         };
         app.load_settings();
+        let _ = set_run_at_startup(app.run_at_startup);
         if app.diagnostics { start_diagnostics(); }
         app.save_settings();
         let _ = SetWindowTextW(status, &HSTRING::from(status_text(&app.dict)));
