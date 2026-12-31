@@ -349,6 +349,21 @@ thread_local!(static MANAGER: RefCell<Option<ManagerUi>> = const { RefCell::new(
 struct StatsUi { window: HWND, tab: HWND, content: HWND }
 thread_local!(static STATS_UI: RefCell<Option<StatsUi>> = const { RefCell::new(None) });
 
+struct SettingsUi { tab: HWND, pages: [Vec<HWND>; 5] }
+thread_local!(static SETTINGS_UI: RefCell<Option<SettingsUi>> = const { RefCell::new(None) });
+
+fn show_settings_page(index: usize) {
+    SETTINGS_UI.with(|state| {
+        if let Some(ui) = state.borrow().as_ref() {
+            for (page, controls) in ui.pages.iter().enumerate() {
+                for control in controls {
+                    unsafe { let _ = ShowWindow(*control, if page == index { SW_SHOW } else { SW_HIDE }); }
+                }
+            }
+        }
+    });
+}
+
 #[repr(C)]
 struct NativeTabItem {
     mask: u32,
@@ -1705,6 +1720,15 @@ fn status_text(dict: &Dictionary) -> String {
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_NOTIFY => {
+            let header = &*(lp.0 as *const NativeNotifyHeader);
+            let tab = SETTINGS_UI.with(|state| state.borrow().as_ref().map(|ui| ui.tab));
+            if tab == Some(header.hwnd_from) && header.code == TCN_SELCHANGE {
+                let index = SendMessageW(header.hwnd_from, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0) as usize;
+                show_settings_page(index.min(4));
+                return LRESULT(0);
+            }
+        }
         WM_COMMAND => {
             let id = wp.0 & 0xFFFF;
             match id {
@@ -1941,70 +1965,100 @@ pub fn run() -> Result<()> {
         }
         let s = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(380), s(742), None, None, instance, None)?;
+        let window = CreateWindowExW(Default::default(), w!("TypoFixMain"), w!("TypoFix — local typing assistant"), style, CW_USEDEFAULT, CW_USEDEFAULT, s(540), s(590), None, None, instance, None)?;
         let popup = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("TypoFixPopup"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, instance, None)?;
 
-        // rounded corners and a soft border on Windows 11; ignored on Windows 10
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), 4);
         let border = if dark_mode() { rgb(0x454545) } else { rgb(0xDADADA) };
         let _ = DwmSetWindowAttribute(popup, DWMWA_BORDER_COLOR, (&border as *const COLORREF).cast(), 4);
 
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
         let font = GetStockObject(DEFAULT_GUI_FONT);
         let control = |class: PCWSTR, text: &str, style: i32, y: i32, width: i32, x: i32, id: usize| -> Result<HWND> {
-            let h = CreateWindowExW(Default::default(), class, &HSTRING::from(text), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style as u32), s(x), s(y), s(width), s(24), window, HMENU(id as *mut _), instance, None)?;
+            let h = CreateWindowExW(Default::default(), class, &HSTRING::from(text), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style as u32), s(x), s(y), s(width), s(26), window, HMENU(id as *mut _), instance, None)?;
             SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             Ok(h)
         };
-        control(w!("BUTTON"), "Start logging (new file)", 0, 588, 140, 16, ID_DIAGNOSTICS)?;
-        control(w!("BUTTON"), "Stop logging", 0, 588, 140, 164, ID_STOP_DIAGNOSTICS)?;
-        control(w!("BUTTON"), "Open logs folder", 0, 616, 140, 16, ID_LOG_FILE)?;
-        let mut boxes = [HWND::default(); 10];
-        for (i, (_, label)) in CHECKS.iter().enumerate().take(9) {
-            boxes[i] = control(w!("BUTTON"), label, BS_AUTOCHECKBOX, 12 + 28 * i as i32, 300, 16, i + 1)?;
+        let mut pages: [Vec<HWND>; 5] = std::array::from_fn(|_| Vec::new());
+        let tab = CreateWindowExW(Default::default(), w!("SysTabControl32"), w!(""), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0),
+            s(12), s(12), s(500), s(36), window, HMENU(300usize as *mut _), instance, None)?;
+        SendMessageW(tab, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+        for (index, label) in ["Typing", "Suggestions", "Shortcuts", "Safety", "Tools"].iter().enumerate() {
+            let mut label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut item = NativeTabItem { mask: 1, state: 0, state_mask: 0, text: PWSTR(label.as_mut_ptr()),
+                text_max: label.len() as i32, image: -1, param: LPARAM(0) };
+            let _ = SendMessageW(tab, TCM_INSERTITEMW, WPARAM(index), LPARAM((&mut item as *mut NativeTabItem) as isize));
         }
-        boxes[9] = HWND::default(); // strict-mode checkbox is created with the lower safety notice below
-        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: 8, dwICC: ICC_BAR_CLASSES | ICC_TAB_CLASSES });
+
+        // Typing: core correction and learning preferences.
+        let mut boxes = [HWND::default(); 10];
+        for i in 0..8 {
+            boxes[i] = control(w!("BUTTON"), CHECKS[i].1, BS_AUTOCHECKBOX, 66 + i as i32 * 42, 470, 24, i + 1)?;
+            pages[0].push(boxes[i]);
+        }
+
+        // Suggestions: popup size, opacity, and placement.
         let mut tracks = [HWND::default(); 3];
         for (i, &(_, label, low, high)) in SLIDERS.iter().enumerate() {
-            let y = 264 + 34 * i as i32;
-            control(w!("STATIC"), label, 0, y + 4, 90, 16, 0)?;
-            tracks[i] = control(w!("msctls_trackbar32"), "", 0, y, 210, 106, 20 + i)?;
+            let y = 88 + 86 * i as i32;
+            pages[1].push(control(w!("STATIC"), label, 0, y, 170, 24, 0)?);
+            tracks[i] = control(w!("msctls_trackbar32"), "", 0, y + 28, 430, 24, 210 + i)?;
+            pages[1].push(tracks[i]);
             SendMessageW(tracks[i], TB_SETRANGE, WPARAM(1), LPARAM(((high << 16) | low) as isize));
         }
-        control(w!("STATIC"), "Suggestion shortcut", 0, 376, 90, 16, 0)?;
-        // CBS_DROPDOWNLIST; a combo box's height includes its open list
-        let combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(372), s(70), s(140), window, HMENU(ID_MODIFIER as *mut _), instance, None)?;
-        SendMessageW(combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        for name in MODIFIERS {
-            SendMessageW(combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
-        }
-        let key_button = control(w!("BUTTON"), "", 0, 372, 130, 184, ID_KEY)?;
-        control(w!("STATIC"), "Accept selected", 0, 404, 90, 16, 0)?;
-        let accept_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(400), s(70), s(140), window, HMENU(ID_ACCEPT_MODIFIER as *mut _), instance, None)?;
-        SendMessageW(accept_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        for name in MODIFIERS { SendMessageW(accept_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        let accept_button = control(w!("BUTTON"), "", 0, 400, 130, 184, ID_ACCEPT_KEY)?;
-        control(w!("STATIC"), "Emoji shortcut", 0, 436, 90, 16, 0)?;
-        let emoji_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(432), s(70), s(140), window, HMENU(ID_EMOJI_MODIFIER as *mut _), instance, None)?;
-        SendMessageW(emoji_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        for name in MODIFIERS { SendMessageW(emoji_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        let emoji_key_button = control(w!("BUTTON"), "", 0, 432, 130, 184, ID_EMOJI_KEY)?;
-        control(w!("STATIC"), "Popup position", 0, 464, 90, 16, 0)?;
-        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(106), s(460), s(160), s(120), window, HMENU(ID_POSITION as *mut _), instance, None)?;
+        pages[1].push(control(w!("STATIC"), "Popup position", 0, 360, 150, 24, 0)?);
+        let position_combo = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(190), s(356), s(190), s(150),
+            window, HMENU(ID_POSITION as *mut _), instance, None)?;
         SendMessageW(position_combo, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        for name in ["Automatic", "Above caret", "Below caret"] { SendMessageW(position_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
-        control(w!("BUTTON"), "Download typo list", 0, 496, 140, 16, ID_DOWNLOAD)?;
-        control(w!("BUTTON"), "Open data folder", 0, 496, 140, 164, ID_FILE)?;
-        control(w!("BUTTON"), "Personal dictionary", 0, 528, 140, 16, ID_PERSONAL)?;
-        control(w!("BUTTON"), "Edit excluded apps", 0, 528, 140, 164, ID_EXCLUSIONS)?;
-        control(w!("BUTTON"), "You Suck at Typing", 0, 558, 140, 16, ID_STATS)?;
-        control(w!("BUTTON"), "Backup / Restore", 0, 558, 140, 164, ID_BACKUP)?;
-        control(w!("STATIC"), "Privacy: keystrokes are processed locally; downloads fetch optional word resources.", 0, 644, 346, 16, 0)?;
-        let strict_box = control(w!("BUTTON"), CHECKS[9].1, BS_AUTOCHECKBOX, 666, 346, 16, 10)?;
-        boxes[9] = strict_box;
-        let status = control(w!("STATIC"), "", 0, 694, 346, 16, 0)?;
+        for name in ["Automatic", "Above caret", "Below caret"] {
+            SendMessageW(position_combo, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize));
+        }
+        pages[1].push(position_combo);
 
+        // Shortcuts: browsing, accepting, and emoji controls.
+        let add_combo = |id: usize, y: i32| -> Result<HWND> {
+            let h = CreateWindowExW(Default::default(), w!("COMBOBOX"), w!(""),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(3), s(210), s(y), s(100), s(150),
+                window, HMENU(id as *mut _), instance, None)?;
+            SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+            for name in MODIFIERS { SendMessageW(h, CB_ADD, WPARAM(0), LPARAM(HSTRING::from(name).as_ptr() as isize)); }
+            Ok(h)
+        };
+        pages[2].push(control(w!("STATIC"), "Suggestion browsing", 0, 94, 180, 24, 0)?);
+        let combo = add_combo(ID_MODIFIER, 90)?; pages[2].push(combo);
+        let key_button = control(w!("BUTTON"), "", 0, 90, 130, 330, ID_KEY)?; pages[2].push(key_button);
+        pages[2].push(control(w!("STATIC"), "Accept selected suggestion", 0, 174, 180, 24, 0)?);
+        let accept_combo = add_combo(ID_ACCEPT_MODIFIER, 170)?; pages[2].push(accept_combo);
+        let accept_button = control(w!("BUTTON"), "", 0, 170, 130, 330, ID_ACCEPT_KEY)?; pages[2].push(accept_button);
+        pages[2].push(control(w!("STATIC"), "Emoji shortcut", 0, 254, 180, 24, 0)?);
+        let emoji_combo = add_combo(ID_EMOJI_MODIFIER, 250)?; pages[2].push(emoji_combo);
+        let emoji_key_button = control(w!("BUTTON"), "", 0, 250, 130, 330, ID_EMOJI_KEY)?; pages[2].push(emoji_key_button);
+        pages[2].push(control(w!("STATIC"), "Enter accepts the highlighted suggestion by default.", 0, 326, 450, 24, 0)?);
+
+        // Safety: Windows autocorrect and game / anti-cheat protections.
+        boxes[8] = control(w!("BUTTON"), CHECKS[8].1, BS_AUTOCHECKBOX, 92, 470, 24, 9)?;
+        boxes[9] = control(w!("BUTTON"), CHECKS[9].1, BS_AUTOCHECKBOX, 138, 470, 24, 10)?;
+        pages[3].extend([boxes[8], boxes[9]]);
+        pages[3].push(control(w!("BUTTON"), "Edit excluded apps and games", 0, 214, 250, 24, ID_EXCLUSIONS)?);
+        pages[3].push(control(w!("STATIC"), "Gaming Safety cannot guarantee compatibility with every anti-cheat.", 0, 274, 460, 24, 0)?);
+        pages[3].push(control(w!("STATIC"), "If a game's rules prohibit input utilities, close TypoFix before playing.", 0, 310, 460, 24, 0)?);
+
+        // Tools: dictionary, data, backup, and diagnostics actions.
+        pages[4].push(control(w!("BUTTON"), "Download typo list", 0, 92, 220, 24, ID_DOWNLOAD)?);
+        pages[4].push(control(w!("BUTTON"), "Open data folder", 0, 92, 220, 264, ID_FILE)?);
+        pages[4].push(control(w!("BUTTON"), "Personal dictionary", 0, 144, 220, 24, ID_PERSONAL)?);
+        pages[4].push(control(w!("BUTTON"), "You Suck at Typing", 0, 144, 220, 264, ID_STATS)?);
+        pages[4].push(control(w!("BUTTON"), "Backup / Restore", 0, 196, 220, 24, ID_BACKUP)?);
+        pages[4].push(control(w!("BUTTON"), "Start logging (new file)", 0, 260, 220, 24, ID_DIAGNOSTICS)?);
+        pages[4].push(control(w!("BUTTON"), "Stop logging", 0, 260, 220, 264, ID_STOP_DIAGNOSTICS)?);
+        pages[4].push(control(w!("BUTTON"), "Open logs folder", 0, 312, 220, 24, ID_LOG_FILE)?);
+
+        let privacy = control(w!("STATIC"), "Privacy: keystrokes are processed locally; optional word resources are downloaded only on request.", 0, 510, 500, 20, 0)?;
+        let status = control(w!("STATIC"), "", 0, 538, 500, 20, 0)?;
+        SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages }));
+        show_settings_page(0);
         let mut app = App {
             engine: Engine::default(),
             dict: load_dictionary(),
