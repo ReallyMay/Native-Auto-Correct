@@ -587,7 +587,13 @@ impl App {
         unsafe {
             SendMessageW(self.combo, CB_SET, WPARAM(self.modifier), LPARAM(0));
             for (i, button) in self.suggestion_buttons.iter().enumerate() {
-                let label = if self.suggestion_capturing == Some(i) { format!("Press key for suggestion {}", i + 1) } else { key_name(self.suggestion_keys[i]).trim_start_matches("+ ").to_string() };
+                // Keep each control identifiable; the assigned key is shown in
+                // the status line while rebinding rather than replacing its label.
+                let label = if self.suggestion_capturing == Some(i) {
+                    format!("Press a key for Suggestion {}", i + 1)
+                } else {
+                    format!("Suggestion {}", i + 1)
+                };
                 let _ = SetWindowTextW(*button, &HSTRING::from(label));
                 let _ = EnableWindow(*button, self.browsing_enabled);
             }
@@ -677,7 +683,14 @@ impl App {
         }
         self.apply();
         self.save_settings();
-        unsafe { let _ = SetWindowTextW(self.status, w!("Suggestion key saved.")); }
+        unsafe {
+            let message = if index < 3 {
+                format!("Suggestion {} is now bound to {}.", index + 1, key_name(self.suggestion_keys[index]))
+            } else {
+                "Suggestion key saved.".to_string()
+            };
+            let _ = SetWindowTextW(self.status, &HSTRING::from(message));
+        }
     }
 
     fn capture_accept(&mut self, vk: VIRTUAL_KEY) {
