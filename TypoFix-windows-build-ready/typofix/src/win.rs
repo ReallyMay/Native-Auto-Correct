@@ -354,7 +354,7 @@ thread_local!(static MANAGER: RefCell<Option<ManagerUi>> = const { RefCell::new(
 struct StatsUi { window: HWND, tab: HWND, content: HWND }
 thread_local!(static STATS_UI: RefCell<Option<StatsUi>> = const { RefCell::new(None) });
 
-struct SettingsUi { tab: HWND, pages: [Vec<HWND>; 5], tooltip_text: Vec<Box<[u16]>> }
+struct SettingsUi { tab: HWND, pages: [Vec<HWND>; 5], tooltip_text: Vec<Box<[u16]>>, base_client_width: i32, child_layout: Vec<(HWND, RECT)> }
 thread_local!(static SETTINGS_UI: RefCell<Option<SettingsUi>> = const { RefCell::new(None) });
 
 unsafe fn attach_tooltip(tooltip: HWND, owner: HWND, target: HWND, text: &str, storage: &mut Vec<Box<[u16]>>) {
@@ -1747,6 +1747,44 @@ fn status_text(dict: &Dictionary) -> String {
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_SIZE => {
+            SETTINGS_UI.with(|state| {
+                if let Some(ui) = state.borrow().as_ref() {
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    let width = (client.right - client.left).max(1);
+                    let scale = width as f64 / ui.base_client_width.max(1) as f64;
+                    for (child, base) in &ui.child_layout {
+                        let x = (base.left as f64 * scale).round() as i32;
+                        let child_width = ((base.right - base.left) as f64 * scale).round() as i32;
+                        let _ = MoveWindow(*child, x, base.top, child_width.max(1), (base.bottom - base.top).max(1), true);
+                    }
+                }
+            });
+        }
+        WM_MOVE => {
+            // Keep the settings window inside the work area of whichever
+            // monitor it was dragged onto. On narrow portrait displays, shrink
+            // the client width and proportionally reflow every child control.
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !monitor.0.is_null() {
+                let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let mut rect = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut rect);
+                    let work = info.rcWork;
+                    let work_width = work.right - work.left;
+                    let work_height = work.bottom - work.top;
+                    let width = (rect.right - rect.left).min(work_width).max(1);
+                    let height = (rect.bottom - rect.top).min(work_height).max(1);
+                    let x = rect.left.clamp(work.left, (work.right - width).max(work.left));
+                    let y = rect.top.clamp(work.top, (work.bottom - height).max(work.top));
+                    if x != rect.left || y != rect.top || width != rect.right - rect.left || height != rect.bottom - rect.top {
+                        let _ = SetWindowPos(hwnd, HWND::default(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                }
+            }
+        }
         WM_NOTIFY => {
             let header = &*(lp.0 as *const NativeNotifyHeader);
             let tab = SETTINGS_UI.with(|state| state.borrow().as_ref().map(|ui| ui.tab));
@@ -2146,7 +2184,20 @@ pub fn run() -> Result<()> {
         attach_tooltip(tooltip, window, emoji_combo, descriptions[16].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, emoji_key_button, descriptions[16].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_box, descriptions[10].1, &mut tooltip_text);
-        SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages, tooltip_text }));
+        let mut base_client = RECT::default();
+        let _ = GetClientRect(window, &mut base_client);
+        let base_client_width = (base_client.right - base_client.left).max(1);
+        let mut child_layout = Vec::new();
+        let mut child = GetWindow(window, GW_CHILD);
+        while !child.0.is_null() {
+            let mut rect = RECT::default();
+            if GetWindowRect(child, &mut rect).is_ok() {
+                let _ = MapWindowPoints(HWND::default(), window, (&mut rect as *mut RECT).cast(), 2);
+                child_layout.push((child, rect));
+            }
+            child = GetWindow(child, GW_HWNDNEXT);
+        }
+        SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages, tooltip_text, base_client_width, child_layout }));
         show_settings_page(0);
         let mut app = App {
             engine: Engine::default(),
