@@ -471,10 +471,8 @@ impl App {
                 self.checks[i] = v.trim() == "1";
             } else if k.trim() == "suggestion_browsing" {
                 self.browsing_enabled = v.trim() == "1";
-            } else if k.trim() == "accept_mod" {
-                self.modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
-            } else if k.trim() == "accept_key" {
-                self.accept_key = v.trim().parse().unwrap_or(TAP);
+            } else if k.trim() == "accept_mod" || k.trim() == "accept_key" {
+                // Legacy browsing bindings are ignored; browsing is a fixed Shift tap.
             } else if k.trim() == "emoji_mod" {
                 self.emoji_modifier = MODIFIERS.iter().position(|m| m.eq_ignore_ascii_case(v.trim())).unwrap_or(0);
             } else if k.trim() == "emoji_key" {
@@ -554,6 +552,7 @@ impl App {
         }
         self.style_popup();
         // a bare key needs to be something; Tab is the usual choice
+        self.modifier = 0;
         self.accept_key = TAP; // fixed Shift-tap browsing; no user key binding
         NUMBERED.store(is_number(self.accept_key), Ordering::Relaxed);
         unsafe {
@@ -2079,8 +2078,8 @@ pub fn run() -> Result<()> {
             modifier: 0,
             accept_key: TAP,
             browsing_enabled: true,
-            combo,
-            key_button,
+            combo: HWND::default(),
+            key_button: HWND::default(),
             capturing: false,
             emoji_modifier: 0,
             emoji_accept_key: VK_SPACE.0,
