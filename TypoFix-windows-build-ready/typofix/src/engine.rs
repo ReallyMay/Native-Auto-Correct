@@ -427,6 +427,7 @@ pub struct Engine {
     cycle: Option<Cycle>,
     rejected_feedback: Option<(String, String)>,
     accepted_feedback: bool,
+    correction_feedback: Option<String>,
 }
 
 /// Lets the same shortcut step through the other suggestions.
@@ -565,6 +566,7 @@ impl Engine {
         self.manual_undo = None;
         let just_corrected = self.undo.take().is_some();
         self.accepted_feedback = false;
+        self.correction_feedback = None;
         self.auto_cap = None;
         self.cycle = None;
         let declined = self.declined.take();
@@ -611,6 +613,7 @@ impl Engine {
         }
         let text = format!("{fixed}{c}");
         self.undo = Some((text.clone(), format!("{typed}{c}")));
+        self.correction_feedback = Some(typed.clone());
         replace(typed.chars().count(), text)
     }
 
@@ -634,7 +637,9 @@ impl Engine {
             }
         }
         let changed = !self.hold && (back != typed.chars().count() || new != typed);
+        let corrected_word = (changed && !typed.is_empty() && new != typed).then(|| typed.clone());
         self.reset();
+        self.correction_feedback = corrected_word;
         self.start = true;
         if changed {
             Action::Replace { back, text: new, enter: true }
@@ -680,6 +685,7 @@ impl Engine {
     /// Returns the correction rejected by the latest Backspace, if any.
     pub fn take_rejected_feedback(&mut self) -> Option<(String, String)> { self.rejected_feedback.take() }
     pub fn take_accepted_feedback(&mut self) -> bool { std::mem::take(&mut self.accepted_feedback) }
+    pub fn take_correction_feedback(&mut self) -> Option<String> { self.correction_feedback.take() }
 
     /// Uses suggestion `i` and remembers the rest.
     pub fn pick(&mut self, list: &[String], i: usize) -> Action {
