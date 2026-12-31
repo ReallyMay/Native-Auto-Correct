@@ -1,11 +1,11 @@
-name: Build TypoFix for Windows
+name: Build Native Auto Correct for Windows
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, feature/typofix-completion]
+    branches: [main, feature/native-auto-correct-completion]
     paths:
-      - "TypoFix-windows-build-ready/typofix/**"
+      - "Native Auto Correct-windows-build-ready/native-auto-correct/**"
       - ".github/workflows/Build-windows.yml"
 
 permissions:
@@ -21,7 +21,7 @@ jobs:
       - name: Verify source package
         shell: pwsh
         run: |
-          $project = "TypoFix-windows-build-ready/typofix"
+          $project = "Native Auto Correct-windows-build-ready/native-auto-correct"
           if (-not (Test-Path "$project/Cargo.toml")) {
             throw "Could not find Cargo.toml in $project."
           }
@@ -33,26 +33,26 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run unit tests
-        working-directory: TypoFix-windows-build-ready/typofix
+        working-directory: Native Auto Correct-windows-build-ready/native-auto-correct
         run: cargo test --locked
 
       - name: Build release executable
-        working-directory: TypoFix-windows-build-ready/typofix
+        working-directory: Native Auto Correct-windows-build-ready/native-auto-correct
         run: cargo build --locked --release
 
       - name: Stage executable and dictionaries
         shell: pwsh
         run: |
-          $project = "TypoFix-windows-build-ready/typofix"
+          $project = "Native Auto Correct-windows-build-ready/native-auto-correct"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "$project/target/release/typofix.exe" dist/
+          Copy-Item "$project/target/release/native-auto-correct.exe" dist/
           Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt", "$project/typing_typos.txt" dist/
           Copy-Item "$project/DICTIONARY-LICENSE.txt", "$project/README.md" dist/
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: TypoFix-Windows-x64-build-${{ github.run_number }}
+          name: Native-Auto-Correct-Windows-x64-build-${{ github.run_number }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
