@@ -199,13 +199,13 @@ mod tests {
     fn personal_words_round_trip_and_backup_restore() {
         let dir = temp();
         let mut p = Profile::open(&dir);
-        assert!(p.add_word("Native Auto Correct").unwrap());
+        assert!(p.add_word("Native-Auto-Correct").unwrap());
         assert!(!p.add_word("bad word").unwrap());
         let backup = dir.with_extension("backup");
         p.backup_to(&backup).unwrap();
-        p.remove_word("native_auto_correct").unwrap();
+        p.remove_word("native-auto-correct").unwrap();
         p.restore_from(&backup).unwrap();
-        assert!(p.personal_words.contains("native_auto_correct"));
+        assert!(p.personal_words.contains("native-auto-correct"));
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(backup);
     }
