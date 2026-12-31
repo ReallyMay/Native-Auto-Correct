@@ -32,7 +32,7 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Generate multi-resolution Windows icon
+      - name: Generate and validate multi-resolution Windows icon
         shell: pwsh
         run: ./Native-Auto-Correct/build-icon.ps1
 
@@ -44,12 +44,13 @@ jobs:
         working-directory: Native-Auto-Correct
         run: cargo build --locked --release
 
-      - name: Stage executable and dictionaries
+      - name: Stage executable, icon and dictionaries
         shell: pwsh
         run: |
           $project = "Native-Auto-Correct"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "$project/target/release/native-auto-correct.exe" dist/
+          Copy-Item "assets/NAC-icon.ico" "dist/NAC-icon.ico"
           Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt", "$project/typing_typos.txt" dist/
           Copy-Item "$project/DICTIONARY-LICENSE.txt", "$project/README.md" dist/
 
