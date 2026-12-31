@@ -1811,7 +1811,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             match id {
                 ID_BROWSING_ENABLED if lp.0 != 0 => {
                     let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
-                    with(|a| { a.browsing_enabled = on; a.save_settings(); a.lose_track(); });
+                    with(|a| { a.browsing_enabled = on; a.apply(); a.save_settings(); a.lose_track(); });
                 }
                 ID_MODIFIER if (wp.0 >> 16) == 1 => {
                     let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
