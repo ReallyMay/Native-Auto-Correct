@@ -1392,15 +1392,15 @@ fn stats_text(tab: usize) -> String {
                 count_b.cmp(count_a).then_with(|| word_a.cmp(word_b))
             });
             if words.is_empty() { "No corrected words recorded yet.".to_string() }
-            else { words.into_iter().map(|(word, count)| format!("{word}\\t{count}")).collect::<Vec<_>>().join("\\r\\n") }
+            else { words.into_iter().map(|(word, count)| format!("{word}\\t{count}")).collect::<Vec<_>>().join("\r\n") }
         }
         1 => {
             if a.profile.rejected_pairs.is_empty() { "No rejected corrections recorded yet.".to_string() }
-            else { a.profile.rejected_pairs.iter().map(|(original, replacement)| format!("{original}  →  {replacement}")).collect::<Vec<_>>().join("\\r\\n") }
+            else { a.profile.rejected_pairs.iter().map(|(original, replacement)| format!("{original}  →  {replacement}")).collect::<Vec<_>>().join("\r\n") }
         }
         _ => {
             if a.profile.personal_words.is_empty() { "Your personal dictionary is empty.".to_string() }
-            else { a.profile.personal_words.iter().cloned().collect::<Vec<_>>().join("\\r\\n") }
+            else { a.profile.personal_words.iter().cloned().collect::<Vec<_>>().join("\r\n") }
         }
     }).unwrap_or_default()
 }
@@ -1411,7 +1411,7 @@ fn refresh_stats() {
     let index = unsafe { SendMessageW(tab, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0) as usize };
     unsafe {
         SendMessageW(content, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
-        for line in stats_text(index).split("\\r\\n").filter(|line| !line.is_empty()) {
+        for line in stats_text(index).split("\r\n").filter(|line| !line.is_empty()) {
             let wide = HSTRING::from(line);
             SendMessageW(content, LB_ADDSTRING, WPARAM(0), LPARAM(wide.as_ptr() as isize));
         }
@@ -1436,8 +1436,8 @@ fn open_stats(owner: HWND) {
             12, 12, 560, 34, window, HMENU(301usize as *mut _), instance, None
         ).unwrap_or_default();
         let content = CreateWindowExW(
-            WS_EX_CLIENTEDGE, w!("EDIT"), w!(""),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001 | 0x0002 | 0x0004 | 0x0040 | 0x0800 | 0x00200000),
+            WS_EX_CLIENTEDGE, w!("LISTBOX"), w!(""),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001 | 0x0100 | 0x00200000),
             12, 54, 560, 320, window, HMENU(302usize as *mut _), instance, None
         ).unwrap_or_default();
         for (index, label) in ["Correction leaderboard", "Rejected corrections", "Personal dictionary"].iter().enumerate() {
