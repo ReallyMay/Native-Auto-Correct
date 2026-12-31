@@ -101,11 +101,12 @@ const KNOWN_ANTICHEAT_PROCESSES: &[&str] = &[
     "xigncode3.exe", "xhunter1.exe", "pnkbstrA.exe", "pnkbstrB.exe",
 ];
 
-const CHECKS: [(&str, &str); 10] = [
+const CHECKS: [(&str, &str); 11] = [
     ("enabled", "Enabled"),
     ("autocorrect", "Replace misspelled words"),
     ("suggestions", "Show suggestions"),
-    ("punctuation", "Auto punctuation (double space = period)"),
+    ("punctuation", "Auto punctuation"),
+    ("double_space_period", "Double space = period"),
     ("capitalization", "Auto capitalization"),
     ("period_on_send", "Add a period when I send a message"),
     ("fallback", "Use the top suggestion for unknown words"),
@@ -124,7 +125,7 @@ const DEFAULT_GAME_EXCLUDE: &str = "FortniteClient-Win64-Shipping.exe,VALORANT-W
 struct App {
     engine: Engine,
     dict: Dictionary,
-    checks: [bool; 10],
+    checks: [bool; 11],
     sliders: [i32; 3],
     tracks: [HWND; 3],
     modifier: usize,
@@ -496,6 +497,8 @@ impl App {
         let text = std::fs::read_to_string(data_dir().join("settings.ini")).unwrap_or_default();
         let mut exclude = DEFAULT_EXCLUDE.to_string();
         self.diagnostics = false;
+        let mut saw_double_space_setting = false;
+        let mut legacy_punctuation_value = true;
         for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
             if k.trim() == "diagnostics" {
                 self.diagnostics = v.trim() == "1";
@@ -503,6 +506,8 @@ impl App {
                 exclude = v.to_string();
             } else if let Some(i) = CHECKS.iter().position(|c| c.0 == k.trim()) {
                 self.checks[i] = v.trim() == "1";
+                if i == 3 { legacy_punctuation_value = self.checks[i]; }
+                if i == 4 { saw_double_space_setting = true; }
             } else if k.trim() == "suggestion_browsing" {
                 self.browsing_enabled = v.trim() == "1";
             } else if k.trim() == "accept_mod" {
@@ -524,6 +529,7 @@ impl App {
                 self.sliders[i] = value.clamp(SLIDERS[i].2, SLIDERS[i].3);
             }
         }
+        if !saw_double_space_setting { self.checks[4] = legacy_punctuation_value; }
         let exclusion_path = data_dir().join("excluded_apps.txt");
         if exclusion_path.exists() {
             exclude = std::fs::read_to_string(&exclusion_path).unwrap_or(exclude);
@@ -548,7 +554,7 @@ impl App {
         self.exclude = exclude.lines().flat_map(|line| line.split(',')).map(|s| s.trim().trim_matches('"').to_lowercase()).filter(|s| !s.is_empty() && !s.starts_with('#')).collect();
         self.last_fg = HWND::default();
         self.apply();
-        if self.checks[8] { let _ = set_native_autocorrect(true); }
+        if self.checks[9] { let _ = set_native_autocorrect(true); }
     }
 
     fn save_settings(&self) {
@@ -576,8 +582,8 @@ impl App {
 
     fn apply(&mut self) {
         let o = &mut self.engine.opts;
-        [o.autocorrect, o.punctuation, o.capitalization, o.period_on_enter, o.fallback] =
-            [self.checks[1], self.checks[3], self.checks[4], self.checks[5], self.checks[6]];
+        [o.autocorrect, o.punctuation, o.double_space_period, o.capitalization, o.period_on_enter, o.fallback] =
+            [self.checks[1], self.checks[3], self.checks[4], self.checks[5], self.checks[6], self.checks[7]];
         for (i, b) in self.boxes.iter().enumerate() {
             unsafe { SendMessageW(*b, BM_SETCHECK, WPARAM(usize::from(self.checks[i])), LPARAM(0)) };
         }
@@ -1862,12 +1868,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     let choice = SendMessageW(HWND(lp.0 as *mut _), CB_GET, WPARAM(0), LPARAM(0)).0 as usize;
                     with(|a| { a.load_settings(); a.popup_position = choice.min(2); a.apply(); a.save_settings(); });
                 }
-                1..=10 if lp.0 != 0 => {
+                1..=11 if lp.0 != 0 => {
                     let on = SendMessageW(HWND(lp.0 as *mut _), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1;
                     with(|a| {
                         a.load_settings(); // keep hand edits to the file
                         a.checks[id - 1] = on;
-                        if id == 9 {
+                        if id == 10 {
                             let result = set_native_autocorrect(on);
                             let message = if result { if on { "Windows built-in autocorrect disabled. Restart open apps to apply." } else { "Windows built-in autocorrect enabled. Restart open apps to apply." } } else { "Could not change the Windows autocorrect setting." };
                             let _ = SetWindowTextW(a.status, &HSTRING::from(message));
@@ -2087,7 +2093,7 @@ pub fn run() -> Result<()> {
 
         // Typing: core correction and learning preferences.
         let mut boxes = [HWND::default(); 10];
-        for i in 0..8 {
+        for i in 0..9 {
             boxes[i] = control(w!("BUTTON"), CHECKS[i].1, BS_AUTOCHECKBOX, 66 + i as i32 * 42, 470, 24, i + 1)?;
             pages[0].push(boxes[i]);
         }
@@ -2139,9 +2145,9 @@ pub fn run() -> Result<()> {
         pages[2].push(control(w!("STATIC"), "Enter accepts the highlighted suggestion by default.", 0, 346, 450, 24, 0)?);
 
         // Safety: Windows autocorrect and game / anti-cheat protections.
-        boxes[8] = control(w!("BUTTON"), CHECKS[8].1, BS_AUTOCHECKBOX, 92, 470, 24, 9)?;
-        boxes[9] = control(w!("BUTTON"), CHECKS[9].1, BS_AUTOCHECKBOX, 138, 470, 24, 10)?;
-        pages[3].extend([boxes[8], boxes[9]]);
+        boxes[9] = control(w!("BUTTON"), CHECKS[9].1, BS_AUTOCHECKBOX, 92, 470, 24, 10)?;
+        boxes[10] = control(w!("BUTTON"), CHECKS[10].1, BS_AUTOCHECKBOX, 138, 470, 24, 11)?;
+        pages[3].extend([boxes[9], boxes[10]]);
         pages[3].push(control(w!("BUTTON"), "Edit excluded apps and games", 0, 214, 250, 24, ID_EXCLUSIONS)?);
         pages[3].push(control(w!("STATIC"), "Gaming Safety cannot guarantee compatibility with every anti-cheat.", 0, 274, 460, 24, 0)?);
         pages[3].push(control(w!("STATIC"), "If a game's rules prohibit input utilities, close TypoFix before playing.", 0, 310, 460, 24, 0)?);
@@ -2173,7 +2179,8 @@ pub fn run() -> Result<()> {
             ("Enabled", "Turns TypoFix input processing on or off."),
             ("Replace misspelled words", "Automatically replaces high-confidence spelling mistakes as you type."),
             ("Show suggestions", "Shows alternative words when TypoFix is unsure. Choose one with the mouse."),
-            ("Auto punctuation (double space = period)", "Replaces a double space after a sentence with a period and a space."),
+            ("Auto punctuation", "Adds punctuation when you send a message if the separate send-period option is enabled."),
+            ("Double space = period", "Turns typing two spaces after a word into a period followed by a space."),
             ("Auto capitalization", "Capitalizes the first word of a sentence."),
             ("Add a period when I send a message", "Adds a final period when you submit text with Enter."),
             ("Use the top suggestion for unknown words", "Uses the first suggestion when TypoFix has no confident automatic correction."),
@@ -2212,17 +2219,17 @@ pub fn run() -> Result<()> {
             }
         }
         for (i, &track) in tracks.iter().enumerate() {
-            attach_tooltip(tooltip, window, track, descriptions[13 + i].1, &mut tooltip_text);
+            attach_tooltip(tooltip, window, track, descriptions[14 + i].1, &mut tooltip_text);
         }
-        attach_tooltip(tooltip, window, position_combo, descriptions[16].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, position_combo, descriptions[17].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_combo, "Select the modifier used with the three suggestion keys. Tapping this modifier by itself cycles the highlighted suggestion.", &mut tooltip_text);
         for (i, button) in suggestion_buttons.iter().enumerate() {
             let help = format!("Key used with the selected modifier to choose suggestion {} directly.", i + 1);
             attach_tooltip(tooltip, window, *button, &help, &mut tooltip_text);
         }
         attach_tooltip(tooltip, window, accept_button, "Press this button, then press the key you want to use to accept the highlighted suggestion. Enter remains the default.", &mut tooltip_text);
-        attach_tooltip(tooltip, window, emoji_combo, descriptions[18].1, &mut tooltip_text);
-        attach_tooltip(tooltip, window, emoji_key_button, descriptions[18].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, emoji_combo, descriptions[19].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, emoji_key_button, descriptions[19].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_box, descriptions[10].1, &mut tooltip_text);
         let mut base_client = RECT::default();
         let _ = GetClientRect(window, &mut base_client);
@@ -2252,7 +2259,7 @@ pub fn run() -> Result<()> {
         let mut app = App {
             engine: Engine::default(),
             dict: load_dictionary(),
-            checks: [true, true, true, true, true, true, false, true, false, false],
+            checks: [true, true, true, true, true, true, false, true, true, false, false],
             sliders: [100, 100, 100],
             tracks,
             modifier: 0,
