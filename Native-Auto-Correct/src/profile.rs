@@ -167,16 +167,15 @@ fn read_stats(path: &Path) -> Stats {
 
 /// Per-user Native Auto Correct data directory.
 pub fn data_dir() -> PathBuf {
-    {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
     let current = base.join("Native Auto Correct");
     let legacy = base.join("TypoFix");
-    // Keep existing settings, dictionaries, and diagnostics when upgrading.
+
+    // Preserve existing settings, dictionaries, and logs when upgrading.
     if !current.exists() && legacy.exists() {
         let _ = fs::rename(&legacy, &current);
     }
     current
-}
 }
 
 fn atomic_write(path: &Path, body: &str) -> io::Result<()> {
