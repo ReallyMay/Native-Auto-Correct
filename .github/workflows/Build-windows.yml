@@ -3,7 +3,7 @@ name: Build Native Auto Correct for Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main, feature/typofix-completion]
+    branches: [main, feature/Native-Auto-Correct-completion]
     tags: ["v*"]
     paths:
       - "Native-Auto-Correct/**"
