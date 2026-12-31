@@ -476,8 +476,7 @@ fn anti_cheat_process_running() -> bool {
 }
 
 fn data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
-    let dir = base.join("Native Auto Correct");
+    let dir = profile::data_dir();
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
