@@ -393,6 +393,10 @@ unsafe fn install_input_hooks() -> bool {
     true
 }
 
+fn is_known_anticheat_process(name: &str) -> bool {
+    KNOWN_ANTICHEAT_PROCESSES.iter().any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
 fn anti_cheat_process_running() -> bool {
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
@@ -404,7 +408,7 @@ fn anti_cheat_process_running() -> bool {
             loop {
                 let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-                if KNOWN_ANTICHEAT_PROCESSES.iter().any(|candidate| name == *candidate) {
+                if is_known_anticheat_process(&name) {
                     found = true;
                     break;
                 }
@@ -679,7 +683,13 @@ impl App {
                 self.lose_track();
                 unsafe { let _ = SetWindowTextW(self.status, w!("Gaming Safety: suspending input hooks for a protected game.")); }
             }
-            // Drain any correction and paired key releases before unhooking.
+            // Recover stale completion counters if Windows dropped a marker, then
+            // drain any remaining paired key releases before unhooking.
+            if self.in_flight != 0 && self.since.elapsed() > Duration::from_millis(750) {
+                diagnostic(format!("gaming_suspend_watchdog in_flight={} replays={}", self.in_flight, self.replays));
+                self.in_flight = 0;
+                self.replays = 0;
+            }
             if self.in_flight == 0 && self.replays == 0 && self.swallowed_keys.is_empty() {
                 unsafe { remove_input_hooks(); }
             }
@@ -1154,6 +1164,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         // Pass physical input through while outstanding key pairs drain; the
         // foreground timer then removes the hooks completely.
         if with(|a| a.gaming_suspended).unwrap_or(false) {
+            if down && (k.dwExtraInfo == REPLAY || k.dwExtraInfo == REPLAY_PICK) {
+                with(|a| a.replays = a.replays.saturating_sub(1));
+            }
             return CallNextHookEx(None, code, wp, lp);
         }
         if k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY {
