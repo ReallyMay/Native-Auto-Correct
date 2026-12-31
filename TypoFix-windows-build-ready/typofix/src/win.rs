@@ -898,6 +898,7 @@ impl App {
         }
         let rejected = self.engine.take_rejected_feedback();
         let accepted = self.engine.take_accepted_feedback();
+        let corrected_word = self.engine.take_correction_feedback();
         if let Some((original, replacement)) = rejected {
             self.profile.record_rejection(&original, &replacement);
             if self.checks[7] { let _ = self.profile.add_word(&original); }
@@ -905,6 +906,7 @@ impl App {
         } else if matches!(action, Action::Replace { .. }) {
             self.profile.record_correction(accepted);
         }
+        if let Some(word) = corrected_word { self.profile.record_word_correction(&word); }
         let swallow = action != Action::Pass;
         (action, swallow)
     }
@@ -1383,21 +1385,22 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 
 
 fn stats_text(tab: usize) -> String {
-    with(|a| {
-        let s = a.profile.stats;
-        match tab {
-            1 => {
-                if a.profile.rejected_pairs.is_empty() { "No rejected corrections recorded yet.".to_string() }
-                else { a.profile.rejected_pairs.iter().map(|(a,b)| format!("{a}  →  {b}")).collect::<Vec<_>>().join("\\r\\n") }
-            }
-            2 => {
-                if a.profile.personal_words.is_empty() { "Your personal dictionary is empty.".to_string() }
-                else { a.profile.personal_words.iter().cloned().collect::<Vec<_>>().join("\\r\\n") }
-            }
-            _ => format!(
-                "Corrections applied: {}\\r\\n\\r\\nCorrections rejected: {}\\r\\n\\r\\nSuggestions accepted: {}\\r\\n\\r\\nEmoji selected: {}\\r\\n\\r\\nYour typing data stays on this PC.",
-                s.corrections, s.rejected, s.accepted, s.emoji_picks
-            ),
+    with(|a| match tab {
+        0 => {
+            let mut words = a.profile.corrected_words.iter().collect::<Vec<_>>();
+            words.sort_by(|(word_a, count_a), (word_b, count_b)| {
+                count_b.cmp(count_a).then_with(|| word_a.cmp(word_b))
+            });
+            if words.is_empty() { "No corrected words recorded yet.".to_string() }
+            else { words.into_iter().map(|(word, count)| format!("{word}\\t{count}")).collect::<Vec<_>>().join("\\r\\n") }
+        }
+        1 => {
+            if a.profile.rejected_pairs.is_empty() { "No rejected corrections recorded yet.".to_string() }
+            else { a.profile.rejected_pairs.iter().map(|(original, replacement)| format!("{original}  →  {replacement}")).collect::<Vec<_>>().join("\\r\\n") }
+        }
+        _ => {
+            if a.profile.personal_words.is_empty() { "Your personal dictionary is empty.".to_string() }
+            else { a.profile.personal_words.iter().cloned().collect::<Vec<_>>().join("\\r\\n") }
         }
     }).unwrap_or_default()
 }
@@ -1406,7 +1409,13 @@ fn refresh_stats() {
     let (tab, content) = STATS_UI.with(|s| s.borrow().as_ref().map(|ui| (ui.tab, ui.content))).unwrap_or((HWND::default(), HWND::default()));
     if tab.0.is_null() || content.0.is_null() { return; }
     let index = unsafe { SendMessageW(tab, TCM_GETCURSEL, WPARAM(0), LPARAM(0)).0.max(0) as usize };
-    unsafe { let _ = SetWindowTextW(content, &HSTRING::from(stats_text(index))); }
+    unsafe {
+        SendMessageW(content, LB_RESETCONTENT, WPARAM(0), LPARAM(0));
+        for line in stats_text(index).split("\\r\\n").filter(|line| !line.is_empty()) {
+            let wide = HSTRING::from(line);
+            SendMessageW(content, LB_ADDSTRING, WPARAM(0), LPARAM(wide.as_ptr() as isize));
+        }
+    }
 }
 
 fn open_stats(owner: HWND) {
@@ -1416,7 +1425,7 @@ fn open_stats(owner: HWND) {
         }
         let instance: HINSTANCE = match GetModuleHandleW(None) { Ok(h) => h.into(), Err(_) => return };
         let window = match CreateWindowExW(
-            WS_EX_DLGMODALFRAME, w!("TypoFixStats"), w!("You Suck at Typing — Statistics"),
+            WS_EX_DLGMODALFRAME, w!("TypoFixStats"), w!("You Suck at Typing"),
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             CW_USEDEFAULT, CW_USEDEFAULT, 600, 430, owner, None, instance, None
         ) { Ok(h) => h, Err(_) => return };
@@ -1428,10 +1437,10 @@ fn open_stats(owner: HWND) {
         ).unwrap_or_default();
         let content = CreateWindowExW(
             WS_EX_CLIENTEDGE, w!("EDIT"), w!(""),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0004 | 0x0040 | 0x0800 | 0x00200000),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(0x0001 | 0x0002 | 0x0004 | 0x0040 | 0x0800 | 0x00200000),
             12, 54, 560, 320, window, HMENU(302usize as *mut _), instance, None
         ).unwrap_or_default();
-        for (index, label) in ["Overview", "Rejected corrections", "Personal dictionary"].iter().enumerate() {
+        for (index, label) in ["Correction leaderboard", "Rejected corrections", "Personal dictionary"].iter().enumerate() {
             let mut text: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
             let mut item = NativeTabItem {
                 mask: 1, state: 0, state_mask: 0, text: PWSTR(text.as_mut_ptr()),
