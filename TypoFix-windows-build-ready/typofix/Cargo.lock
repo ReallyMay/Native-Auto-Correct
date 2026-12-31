@@ -32,7 +32,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "typofix"
+name = "native-auto-correct"
 version = "0.1.0"
 dependencies = [
  "windows",
