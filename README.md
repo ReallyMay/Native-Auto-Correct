@@ -1,5 +1,11 @@
 # Native Auto Correct
 
+**Latest release: 1.0.0** — Windows 10/11, x64.
+
+When published, download the installer or portable ZIP from the [GitHub Releases page](https://github.com/ReallyMay/Native-Auto-Correct/releases/latest). The installer sets up Native Auto Correct for the current Windows user. The portable ZIP contains the executable and its required dictionaries and supporting files.
+
+VirusTotal scan results: not yet published. A scan report will be added here after the release binaries have been independently scanned.
+
 A lightweight, Windows-native autocorrection application written in Rust.
 
 Native Auto Correct helps correct everyday typing locally on Windows. It includes a local spelling and autocorrection engine, suggestion popup, personal dictionary, configurable shortcuts, and optional diagnostics.
