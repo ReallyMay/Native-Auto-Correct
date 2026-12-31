@@ -12,7 +12,8 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::core::{w, Result, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -83,6 +84,16 @@ const TB_SETPOS: u32 = WM_USER + 5;
 const TB_SETRANGE: u32 = WM_USER + 6;
 static BAR_SIZE: AtomicI32 = AtomicI32::new(100);
 static POPUP_POSITION: AtomicI32 = AtomicI32::new(0);
+static KEYBOARD_HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
+static MOUSE_HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
+static HOOK_INSTANCE: AtomicIsize = AtomicIsize::new(0);
+
+const KNOWN_ANTICHEAT_PROCESSES: &[&str] = &[
+    "easyanticheat.exe", "easyanticheat_eos.exe", "beservice.exe",
+    "beservice_x64.exe", "vgc.exe", "faceitservice.exe", "faceitac.exe",
+    "eaanticheat.gameservice.exe", "eaanticheat.user.exe",
+    "xigncode3.exe", "xhunter1.exe", "pnkbstrA.exe", "pnkbstrB.exe",
+];
 
 const CHECKS: [(&str, &str); 9] = [
     ("enabled", "Enabled"),
@@ -143,6 +154,10 @@ struct App {
     since: Instant,
     profile: Profile,
     diagnostics: bool,
+    foreground_process: String,
+    anti_cheat_active: bool,
+    anti_cheat_scan_at: Option<Instant>,
+    gaming_suspended: bool,
 }
 
 // Opt-in diagnostics are written off the keyboard-hook thread. Only virtual-key codes,
@@ -353,6 +368,52 @@ const TCN_SELCHANGE: i32 = -551;
 /// Returns `None` if the app is not ready or already borrowed (re-entrant message).
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+unsafe fn remove_input_hooks() {
+    let keyboard = KEYBOARD_HOOK_HANDLE.swap(0, Ordering::SeqCst);
+    if keyboard != 0 { let _ = UnhookWindowsHookEx(HHOOK(keyboard as *mut _)); }
+    let mouse = MOUSE_HOOK_HANDLE.swap(0, Ordering::SeqCst);
+    if mouse != 0 { let _ = UnhookWindowsHookEx(HHOOK(mouse as *mut _)); }
+}
+
+unsafe fn install_input_hooks() -> bool {
+    let instance = HINSTANCE(HOOK_INSTANCE.load(Ordering::Relaxed) as *mut _);
+    if KEYBOARD_HOOK_HANDLE.load(Ordering::SeqCst) == 0 {
+        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0) else { return false; };
+        KEYBOARD_HOOK_HANDLE.store(hook.0 as isize, Ordering::SeqCst);
+    }
+    if MOUSE_HOOK_HANDLE.load(Ordering::SeqCst) == 0 {
+        let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0) else {
+            remove_input_hooks();
+            return false;
+        };
+        MOUSE_HOOK_HANDLE.store(hook.0 as isize, Ordering::SeqCst);
+    }
+    true
+}
+
+fn anti_cheat_process_running() -> bool {
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return true; // Fail closed if process enumeration is unavailable.
+        };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+                if KNOWN_ANTICHEAT_PROCESSES.iter().any(|candidate| name == *candidate) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() { break; }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        found
+    }
 }
 
 fn data_dir() -> PathBuf {
@@ -591,14 +652,45 @@ impl App {
         unsafe { let _ = SetWindowTextW(self.status, w!("Emoji shortcut saved.")); }
     }
 
-    /// Notices window switches and excluded programs.
+    /// Notices window switches, anti-cheat processes, and protected game focus.
     fn check_foreground(&mut self) {
         let fg = unsafe { GetForegroundWindow() };
         if fg != self.last_fg {
             self.last_fg = fg;
             self.lose_track();
-            let name = process_name(fg);
-            self.excluded_now = fg == self.window || name.is_empty() || self.exclude.contains(&name);
+            self.foreground_process = process_name(fg);
+            self.excluded_now = fg == self.window
+                || self.foreground_process.is_empty()
+                || self.exclude.contains(&self.foreground_process);
+        }
+
+        if self.anti_cheat_scan_at.map_or(true, |last| last.elapsed() >= Duration::from_secs(1)) {
+            self.anti_cheat_active = anti_cheat_process_running();
+            self.anti_cheat_scan_at = Some(Instant::now());
+        }
+
+        let protected_game_focused = DEFAULT_GAME_EXCLUDE.split(',')
+            .any(|name| name.eq_ignore_ascii_case(&self.foreground_process));
+        let should_suspend = self.anti_cheat_active && protected_game_focused;
+
+        if should_suspend {
+            if !self.gaming_suspended {
+                self.gaming_suspended = true;
+                self.lose_track();
+                unsafe { let _ = SetWindowTextW(self.status, w!("Gaming Safety: suspending input hooks for a protected game.")); }
+            }
+            // Drain any correction and paired key releases before unhooking.
+            if self.in_flight == 0 && self.replays == 0 && self.swallowed_keys.is_empty() {
+                unsafe { remove_input_hooks(); }
+            }
+        } else if self.gaming_suspended {
+            if unsafe { install_input_hooks() } {
+                self.gaming_suspended = false;
+                self.lose_track();
+                unsafe { let _ = SetWindowTextW(self.status, &HSTRING::from(status_text(&self.dict))); }
+            } else {
+                unsafe { let _ = SetWindowTextW(self.status, w!("Gaming Safety: hooks could not be restored; restart TypoFix.")); }
+            }
         }
     }
 
@@ -680,7 +772,7 @@ impl App {
             self.capturing = false;
             self.apply();
         }
-        if !self.checks[0]
+        if self.gaming_suspended || !self.checks[0]
             || is_modifier(vk)
         {
             return PASS;
@@ -1058,6 +1150,11 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
             && with(|a| a.swallowed_keys.remove(&vk.0)).unwrap_or(false)
         {
             return LRESULT(1);
+        }
+        // Pass physical input through while outstanding key pairs drain; the
+        // foreground timer then removes the hooks completely.
+        if with(|a| a.gaming_suspended).unwrap_or(false) {
+            return CallNextHookEx(None, code, wp, lp);
         }
         if k.dwExtraInfo != OURS && k.dwExtraInfo != REPLAY {
             if is_modifier(vk) {
@@ -1795,6 +1892,7 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        HOOK_INSTANCE.store(instance.0 as isize, Ordering::Relaxed);
         for (class, proc_, brush) in [
             (w!("TypoFixMain"), main_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, COLOR_BTNFACE),
             (w!("TypoFixPopup"), popup_proc, COLOR_WINDOW),
@@ -1906,6 +2004,10 @@ pub fn run() -> Result<()> {
             since: Instant::now(),
             profile: Profile::open(profile::data_dir()),
             diagnostics: false,
+            foreground_process: String::new(),
+            anti_cheat_active: false,
+            anti_cheat_scan_at: None,
+            gaming_suspended: false,
             exclude: Vec::new(),
             window,
             popup,
@@ -1922,8 +2024,7 @@ pub fn run() -> Result<()> {
         APP.with(|a| *a.borrow_mut() = Some(app));
 
         focus::start();
-        let _keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), instance, 0)?;
-        let _mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), instance, 0)?;
+        if !install_input_hooks() { return Err(windows::core::Error::from_win32()); }
         SetTimer(window, 2, 200, None);
         tray(window, true);
         show(window);
@@ -1935,6 +2036,7 @@ pub fn run() -> Result<()> {
                 DispatchMessageW(&msg);
             }
         }
+        remove_input_hooks();
         Ok(())
     }
 }
