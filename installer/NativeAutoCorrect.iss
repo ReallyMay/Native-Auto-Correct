@@ -1,6 +1,6 @@
 ; Native Auto Correct per-user installer
 #define MyAppName "Native Auto Correct"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "1.0.0"
 #define MyAppPublisher "Native Auto Correct"
 #define MyAppExeName "native-auto-correct.exe"
 
