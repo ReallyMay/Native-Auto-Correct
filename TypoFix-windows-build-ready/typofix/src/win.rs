@@ -1851,6 +1851,21 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             // notice window switches before the first key is pressed
             with(|a| a.check_foreground());
         }
+        WM_TIMER if wp.0 == 4 => {
+            // Shell surfaces such as Windows Search can raise their own
+            // topmost windows after this popup is shown. Reassert only the
+            // popup's Z-order while visible; never activate it or steal focus.
+            with(|a| {
+                if IsWindowVisible(a.popup).as_bool() {
+                    let _ = SetWindowPos(
+                        a.popup,
+                        HWND_TOPMOST,
+                        0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+            });
+        }
         WM_TIMER if wp.0 == 3 => {
             let _ = KillTimer(hwnd, 3);
             with(|a| a.hide_popup());
@@ -2044,6 +2059,9 @@ pub fn run() -> Result<()> {
         focus::start();
         if !install_input_hooks() { return Err(windows::core::Error::from_win32()); }
         SetTimer(window, 2, 200, None);
+        // Maintain topmost ordering for the suggestion popup, including over
+        // shell overlays such as the Windows Search panel.
+        SetTimer(window, 4, 100, None);
         tray(window, true);
         show(window);
 
