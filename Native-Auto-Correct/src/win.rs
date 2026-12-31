@@ -1699,10 +1699,9 @@ unsafe fn app_icon() -> HICON {
 
     // Load the same NAC thumbnail used by the project as an embedded PNG icon.
     // Windows supports PNG-compressed icon image data through CreateIconFromResourceEx.
-    let png = include_bytes!("../assets/NAC-thumbnail.png");
+    let png = include_bytes!("../../assets/NAC-thumbnail.png");
     let icon = CreateIconFromResourceEx(
-        png.as_ptr(),
-        png.len() as u32,
+        png,
         BOOL(1),
         0x0003_0000,
         0,
