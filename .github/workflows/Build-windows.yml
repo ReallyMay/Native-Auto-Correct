@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main, feature/typofix-completion]
+    tags: ["v*"]
     paths:
       - "Native-Auto-Correct/**"
       - "installer/**"
       - ".github/workflows/Build-windows.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -23,12 +24,8 @@ jobs:
         shell: pwsh
         run: |
           $project = "Native-Auto-Correct"
-          if (-not (Test-Path "$project/Cargo.toml")) {
-            throw "Could not find Cargo.toml in $project."
-          }
-          if (-not (Test-Path "$project/Cargo.lock")) {
-            throw "Could not find Cargo.lock in $project."
-          }
+          if (-not (Test-Path "$project/Cargo.toml")) { throw "Could not find Cargo.toml in $project." }
+          if (-not (Test-Path "$project/Cargo.lock")) { throw "Could not find Cargo.lock in $project." }
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -54,34 +51,29 @@ jobs:
           Copy-Item "assets/NAC-icon.ico" "dist/NAC-icon.ico"
           Copy-Item "$project/dictionary.txt", "$project/words.txt", "$project/contractions.txt", "$project/slang.txt", "$project/typing_typos.txt" dist/
           Copy-Item "$project/DICTIONARY-LICENSE.txt", "$project/README.md" dist/
+          Compress-Archive -Path "dist/*" -DestinationPath "Native-Auto-Correct-1.0.0-Windows-x64.zip" -Force
 
       - name: Install Inno Setup
         shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            throw "Inno Setup compiler was not found at $iscc"
-          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler was not found at $iscc" }
 
       - name: Compile Windows installer
         shell: pwsh
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           & $iscc /Qp installer/NativeAutoCorrect.iss
-          if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
-          }
-          $setup = "installer-output/Native-Auto-Correct-Setup-0.1.0.exe"
-          if (-not (Test-Path $setup)) {
-            throw "Installer output was not created: $setup"
-          }
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with exit code $LASTEXITCODE" }
+          $setup = "installer-output/Native-Auto-Correct-Setup-1.0.0.exe"
+          if (-not (Test-Path $setup)) { throw "Installer output was not created: $setup" }
 
       - name: Upload portable Windows build
         uses: actions/upload-artifact@v4
         with:
           name: Native-Auto-Correct-Windows-x64-build-${{ github.run_number }}
-          path: dist/
+          path: Native-Auto-Correct-1.0.0-Windows-x64.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -89,6 +81,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Native-Auto-Correct-Installer-${{ github.run_number }}
-          path: installer-output/Native-Auto-Correct-Setup-0.1.0.exe
+          path: installer-output/Native-Auto-Correct-Setup-1.0.0.exe
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Native Auto Correct 1.0.0
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            Native-Auto-Correct-1.0.0-Windows-x64.zip
+            installer-output/Native-Auto-Correct-Setup-1.0.0.exe
