@@ -16,5 +16,5 @@ fn main() {
         win::fatal(&e.to_string());
     }
     #[cfg(not(windows))]
-    eprintln!("TypoFix runs on Windows only.");
+    eprintln!("Native Auto Correct runs on Windows only.");
 }
