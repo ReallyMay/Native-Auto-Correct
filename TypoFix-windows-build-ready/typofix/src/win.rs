@@ -353,8 +353,26 @@ thread_local!(static MANAGER: RefCell<Option<ManagerUi>> = const { RefCell::new(
 struct StatsUi { window: HWND, tab: HWND, content: HWND }
 thread_local!(static STATS_UI: RefCell<Option<StatsUi>> = const { RefCell::new(None) });
 
-struct SettingsUi { tab: HWND, pages: [Vec<HWND>; 5] }
+struct SettingsUi { tab: HWND, pages: [Vec<HWND>; 5], tooltip_text: Vec<Box<[u16]>> }
 thread_local!(static SETTINGS_UI: RefCell<Option<SettingsUi>> = const { RefCell::new(None) });
+
+unsafe fn attach_tooltip(tooltip: HWND, owner: HWND, target: HWND, text: &str, storage: &mut Vec<Box<[u16]>>) {
+    if target.0.is_null() { return; }
+    let mut wide = text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>().into_boxed_slice();
+    let mut info = TOOLINFOW {
+        cbSize: std::mem::size_of::<TOOLINFOW>() as u32,
+        uFlags: TOOLTIP_FLAGS(TTF_IDISHWND | TTF_SUBCLASS),
+        hwnd: owner,
+        uId: target.0 as usize,
+        rect: RECT::default(),
+        hinst: HINSTANCE::default(),
+        lpszText: PWSTR(wide.as_mut_ptr()),
+        lParam: LPARAM(0),
+        lpReserved: std::ptr::null_mut(),
+    };
+    SendMessageW(tooltip, TTM_ADDTOOLW, WPARAM(0), LPARAM((&mut info as *mut TOOLINFOW) as isize));
+    storage.push(wide);
+}
 
 fn show_settings_page(index: usize) {
     SETTINGS_UI.with(|state| {
@@ -384,6 +402,9 @@ struct NativeNotifyHeader { hwnd_from: HWND, id_from: usize, code: i32 }
 const TCM_INSERTITEMW: u32 = 0x133E;
 const TCM_GETCURSEL: u32 = 0x130B;
 const TCN_SELCHANGE: i32 = -551;
+const TTM_ADDTOOLW: u32 = WM_USER + 50;
+const TTF_IDISHWND: u32 = 0x0001;
+const TTF_SUBCLASS: u32 = 0x0010;
 
 /// Returns `None` if the app is not ready or already borrowed (re-entrant message).
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -2067,7 +2088,59 @@ pub fn run() -> Result<()> {
 
         let privacy = control(w!("STATIC"), "Privacy: keystrokes are processed locally; optional word resources are downloaded only on request.", 0, 510, 500, 20, 0)?;
         let status = control(w!("STATIC"), "", 0, 538, 500, 20, 0)?;
-        SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages }));
+        // Hover help keeps the pages uncluttered while explaining each setting.
+        let tooltip = CreateWindowExW(
+            WS_EX_TOPMOST, w!("tooltips_class32"), PCWSTR::null(),
+            WS_POPUP | WINDOW_STYLE(0x01), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+            window, None, instance, None
+        ).unwrap_or_default();
+        let mut tooltip_text = Vec::new();
+        let descriptions = [
+            ("Enabled", "Turns TypoFix input processing on or off."),
+            ("Replace misspelled words", "Automatically replaces high-confidence spelling mistakes as you type."),
+            ("Show suggestions", "Shows alternative words when TypoFix is unsure. Choose one with the mouse."),
+            ("Auto punctuation (double space = period)", "Replaces a double space after a sentence with a period and a space."),
+            ("Auto capitalization", "Capitalizes the first word of a sentence."),
+            ("Add a period when I send a message", "Adds a final period when you submit text with Enter."),
+            ("Use the top suggestion for unknown words", "Uses the first suggestion when TypoFix has no confident automatic correction."),
+            ("Learn words when I reject a correction", "Adds words you keep after rejecting a correction to your personal dictionary."),
+            ("Disable Windows built-in autocorrect", "Turns off Windows autocorrect to avoid competing replacements. Restart open apps to apply."),
+            ("Strict Gaming Safety: stay suspended while anti-cheat runs", "Keeps TypoFix input hooks suspended while a recognized anti-cheat process is running."),
+            ("Enable suggestion browsing (tap Shift)", "When enabled, tap Shift to move through suggestions. When disabled, keyboard browsing and acceptance are disabled; select suggestions with your mouse."),
+            ("Box size", "Changes the size of the suggestion popup."),
+            ("Word suggestion opacity", "Adjusts how transparent the word suggestion popup appears."),
+            ("Emoji opacity", "Adjusts how transparent the emoji suggestion popup appears."),
+            ("Popup position", "Chooses where the suggestion popup appears relative to the text caret."),
+            ("Accept selected suggestion", "Sets the modifier used with the acceptance key. Enter accepts the highlighted suggestion by default."),
+            ("Emoji shortcut", "Sets the modifier and key used to open or choose emoji suggestions."),
+            ("Download typo list", "Downloads the optional expanded typo list."),
+            ("Open data folder", "Opens the folder containing TypoFix settings, dictionaries, and logs."),
+            ("Personal dictionary", "Add, remove, import, or export words TypoFix should recognize."),
+            ("You Suck at Typing", "View the correction leaderboard, rejected corrections, and personal dictionary."),
+            ("Backup", "Creates or updates a backup of your TypoFix settings and personal data."),
+            ("Restore", "Restores the saved backup, replacing current settings and personal data."),
+            ("Start logging (new file)", "Starts optional input-event and performance diagnostics. Typed text is not logged."),
+            ("Stop logging", "Stops diagnostics and saves the current log files."),
+            ("Open logs folder", "Opens the folder containing diagnostic logs."),
+            ("Edit excluded apps and games", "Manage applications where TypoFix should not process input."),
+        ];
+        for page in &pages {
+            for &control in page {
+                let mut buf = [0u16; 256];
+                let n = GetWindowTextW(control, &mut buf).max(0) as usize;
+                if n == 0 { continue; }
+                let label = String::from_utf16_lossy(&buf[..n]);
+                if let Some((_, description)) = descriptions.iter().find(|(name, _)| *name == label) {
+                    attach_tooltip(tooltip, window, control, description, &mut tooltip_text);
+                }
+            }
+        }
+        for (i, &track) in tracks.iter().enumerate() {
+            attach_tooltip(tooltip, window, track, descriptions[11 + i].1, &mut tooltip_text);
+        }
+        attach_tooltip(tooltip, window, position_combo, descriptions[14].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, browsing_box, descriptions[10].1, &mut tooltip_text);
+        SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages, tooltip_text }));
         show_settings_page(0);
         let mut app = App {
             engine: Engine::default(),
