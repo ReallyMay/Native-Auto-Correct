@@ -591,7 +591,6 @@ impl App {
                 let _ = EnableWindow(*button, self.browsing_enabled);
             }
             let _ = EnableWindow(self.combo, self.browsing_enabled);
-            let _ = EnableWindow(self.accept_combo, self.browsing_enabled);
             let _ = EnableWindow(self.accept_button, self.browsing_enabled);
             SendMessageW(self.emoji_combo, CB_SET, WPARAM(self.emoji_modifier), LPARAM(0));
             SendMessageW(self.position_combo, CB_SET, WPARAM(self.popup_position), LPARAM(0));
@@ -2109,14 +2108,14 @@ pub fn run() -> Result<()> {
         let browsing_combo = add_combo(ID_MODIFIER, 122)?; pages[2].push(browsing_combo);
         pages[2].push(control(w!("STATIC"), "Keys for suggestions 1–3", 0, 166, 180, 24, 0)?);
         let suggestion_buttons = [
-            control(w!("BUTTON"), "1", 0, 162, 86, 230, ID_SUGGESTION_KEY_1)?,
-            control(w!("BUTTON"), "2", 0, 162, 86, 326, ID_SUGGESTION_KEY_2)?,
-            control(w!("BUTTON"), "3", 0, 162, 86, 422, ID_SUGGESTION_KEY_3)?,
+            control(w!("BUTTON"), "Suggestion 1", 0, 162, 86, 230, ID_SUGGESTION_KEY_1)?,
+            control(w!("BUTTON"), "Suggestion 2", 0, 162, 86, 326, ID_SUGGESTION_KEY_2)?,
+            control(w!("BUTTON"), "Suggestion 3", 0, 162, 86, 422, ID_SUGGESTION_KEY_3)?,
         ];
         pages[2].extend(suggestion_buttons);
         pages[2].push(control(w!("STATIC"), "Accept selected suggestion", 0, 222, 180, 24, 0)?);
-        let accept_combo = add_combo(ID_ACCEPT_MODIFIER, 218)?; pages[2].push(accept_combo);
         let accept_button = control(w!("BUTTON"), "", 0, 218, 130, 330, ID_ACCEPT_KEY)?; pages[2].push(accept_button);
+        let accept_combo = HWND::default();
         pages[2].push(control(w!("STATIC"), "Emoji shortcut", 0, 286, 180, 24, 0)?);
         let emoji_combo = add_combo(ID_EMOJI_MODIFIER, 282)?; pages[2].push(emoji_combo);
         let emoji_key_button = control(w!("BUTTON"), "", 0, 282, 130, 330, ID_EMOJI_KEY)?; pages[2].push(emoji_key_button);
@@ -2146,12 +2145,12 @@ pub fn run() -> Result<()> {
         // Hover help keeps the pages uncluttered while explaining each setting.
         let tooltip = CreateWindowExW(
             WS_EX_TOPMOST, w!("tooltips_class32"), PCWSTR::null(),
-            WS_POPUP | WINDOW_STYLE(0x01), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+            WS_POPUP | WINDOW_STYLE(0x03), CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
             window, None, instance, None
         ).unwrap_or_default();
         let mut tooltip_text = Vec::new();
-        SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(3), LPARAM(200));
-        SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(0), LPARAM(6000));
+        SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(3), LPARAM(100));
+        SendMessageW(tooltip, TTM_SETDELAYTIME, WPARAM(0), LPARAM(8000));
         SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, WPARAM(0), LPARAM(s(360) as isize));
         let descriptions = [
             ("Enabled", "Turns TypoFix input processing on or off."),
@@ -2204,8 +2203,7 @@ pub fn run() -> Result<()> {
             let help = format!("Key used with the selected modifier to choose suggestion {} directly.", i + 1);
             attach_tooltip(tooltip, window, *button, &help, &mut tooltip_text);
         }
-        attach_tooltip(tooltip, window, accept_combo, descriptions[17].1, &mut tooltip_text);
-        attach_tooltip(tooltip, window, accept_button, descriptions[17].1, &mut tooltip_text);
+        attach_tooltip(tooltip, window, accept_button, "Press this button, then press the key you want to use to accept the highlighted suggestion. Enter remains the default.", &mut tooltip_text);
         attach_tooltip(tooltip, window, emoji_combo, descriptions[18].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, emoji_key_button, descriptions[18].1, &mut tooltip_text);
         attach_tooltip(tooltip, window, browsing_box, descriptions[10].1, &mut tooltip_text);
