@@ -1,5 +1,5 @@
 //! Persistent per-user vocabulary, correction feedback, backups, and statistics.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ pub struct Profile {
     pub personal_words: BTreeSet<String>,
     pub rejected_pairs: Vec<(String, String)>,
     pub stats: Stats,
+    pub corrected_words: BTreeMap<String, u64>,
 }
 
 impl Profile {
@@ -30,7 +31,8 @@ impl Profile {
             .into_iter().filter_map(|line| line.split_once("->").map(|(a,b)| (a.to_string(), b.to_string())))
             .collect();
         let stats = read_stats(&dir.join("stats.tsv"));
-        Self { dir, personal_words, rejected_pairs, stats }
+        let corrected_words = read_word_counts(&dir.join("corrected_words.tsv"));
+        Self { dir, personal_words, rejected_pairs, stats, corrected_words }
     }
 
     pub fn add_word(&mut self, word: &str) -> io::Result<bool> {
@@ -80,6 +82,21 @@ impl Profile {
         self.save_stats();
     }
 
+    pub fn record_word_correction(&mut self, word: &str) {
+        let word = word.trim().to_lowercase();
+        if word.is_empty() || !valid_word(&word) { return; }
+        let count = self.corrected_words.entry(word).or_insert(0);
+        *count = count.saturating_add(1);
+        self.save_word_counts();
+    }
+
+    fn save_word_counts(&self) {
+        let body = self.corrected_words.iter()
+            .map(|(word, count)| format!("{word}\\t{count}"))
+            .collect::<Vec<_>>().join("\\n");
+        let _ = atomic_write(&self.dir.join("corrected_words.tsv"), &body);
+    }
+
     pub fn record_emoji(&mut self) {
         self.stats.emoji_picks = self.stats.emoji_picks.saturating_add(1);
         self.save_stats();
@@ -91,7 +108,7 @@ impl Profile {
 
     pub fn backup_to(&self, destination: &Path) -> io::Result<()> {
         fs::create_dir_all(destination)?;
-        for name in ["settings.ini", "personal.txt", "personal_words.txt", "excluded_apps.txt", "rejected.txt", "stats.tsv"] {
+        for name in ["settings.ini", "personal.txt", "personal_words.txt", "excluded_apps.txt", "rejected.txt", "stats.tsv", "corrected_words.tsv"] {
             let src = self.dir.join(name);
             if src.exists() { fs::copy(src, destination.join(name))?; }
         }
@@ -99,7 +116,7 @@ impl Profile {
     }
 
     pub fn restore_from(&mut self, source: &Path) -> io::Result<()> {
-        for name in ["settings.ini", "personal.txt", "personal_words.txt", "excluded_apps.txt", "rejected.txt", "stats.tsv"] {
+        for name in ["settings.ini", "personal.txt", "personal_words.txt", "excluded_apps.txt", "rejected.txt", "stats.tsv", "corrected_words.tsv"] {
             let src = source.join(name);
             if src.is_file() { fs::copy(src, self.dir.join(name))?; }
         }
@@ -125,6 +142,15 @@ fn valid_word(word: &str) -> bool {
 fn read_lines(path: &Path) -> Vec<String> {
     fs::read_to_string(path).unwrap_or_default().lines().map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('#')).map(str::to_string).collect()
+}
+
+fn read_word_counts(path: &Path) -> BTreeMap<String, u64> {
+    read_lines(path).into_iter().filter_map(|line| {
+        let (word, count) = line.split_once('\\t')?;
+        let word = word.trim().to_lowercase();
+        let count = count.parse::<u64>().ok()?;
+        (valid_word(&word) && count > 0).then_some((word, count))
+    }).collect()
 }
 
 fn read_stats(path: &Path) -> Stats {
