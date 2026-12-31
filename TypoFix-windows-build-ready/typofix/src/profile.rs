@@ -165,9 +165,18 @@ fn read_stats(path: &Path) -> Stats {
     s
 }
 
-/// Per-user TypoFix data directory.
+/// Per-user Native Auto Correct data directory.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("TypoFix")
+    {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+    let current = base.join("Native Auto Correct");
+    let legacy = base.join("TypoFix");
+    // Keep existing settings, dictionaries, and diagnostics when upgrading.
+    if !current.exists() && legacy.exists() {
+        let _ = fs::rename(&legacy, &current);
+    }
+    current
+}
 }
 
 fn atomic_write(path: &Path, body: &str) -> io::Result<()> {
@@ -184,20 +193,20 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp() -> PathBuf {
-        std::env::temp_dir().join(format!("typofix-profile-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()))
+        std::env::temp_dir().join(format!("native_auto_correct-profile-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()))
     }
 
     #[test]
     fn personal_words_round_trip_and_backup_restore() {
         let dir = temp();
         let mut p = Profile::open(&dir);
-        assert!(p.add_word("TypoFix").unwrap());
+        assert!(p.add_word("Native Auto Correct").unwrap());
         assert!(!p.add_word("bad word").unwrap());
         let backup = dir.with_extension("backup");
         p.backup_to(&backup).unwrap();
-        p.remove_word("typofix").unwrap();
+        p.remove_word("native_auto_correct").unwrap();
         p.restore_from(&backup).unwrap();
-        assert!(p.personal_words.contains("typofix"));
+        assert!(p.personal_words.contains("native_auto_correct"));
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(backup);
     }
