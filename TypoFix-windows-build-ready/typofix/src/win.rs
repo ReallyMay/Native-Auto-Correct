@@ -2188,14 +2188,24 @@ pub fn run() -> Result<()> {
         let _ = GetClientRect(window, &mut base_client);
         let base_client_width = (base_client.right - base_client.left).max(1);
         let mut child_layout = Vec::new();
-        let mut child = GetWindow(window, GW_CHILD);
+        let mut child = GetWindow(window, GW_CHILD).unwrap_or_default();
         while !child.0.is_null() {
-            let mut rect = RECT::default();
-            if GetWindowRect(child, &mut rect).is_ok() {
-                let _ = MapWindowPoints(HWND::default(), window, (&mut rect as *mut RECT).cast(), 2);
+            let mut screen_rect = RECT::default();
+            if GetWindowRect(child, &mut screen_rect).is_ok() {
+                let mut corners = [
+                    POINT { x: screen_rect.left, y: screen_rect.top },
+                    POINT { x: screen_rect.right, y: screen_rect.bottom },
+                ];
+                let _ = MapWindowPoints(HWND::default(), window, &mut corners);
+                let rect = RECT {
+                    left: corners[0].x,
+                    top: corners[0].y,
+                    right: corners[1].x,
+                    bottom: corners[1].y,
+                };
                 child_layout.push((child, rect));
             }
-            child = GetWindow(child, GW_HWNDNEXT);
+            child = GetWindow(child, GW_HWNDNEXT).unwrap_or_default();
         }
         SETTINGS_UI.with(|state| *state.borrow_mut() = Some(SettingsUi { tab, pages, tooltip_text, base_client_width, child_layout }));
         show_settings_page(0);
