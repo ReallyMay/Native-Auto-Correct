@@ -368,7 +368,7 @@ unsafe fn attach_tooltip(tooltip: HWND, owner: HWND, target: HWND, text: &str, s
     let mut wide = text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>().into_boxed_slice();
     let mut info = TTTOOLINFOW {
         cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
-        uFlags: TOOLTIP_FLAGS(TTF_IDISHWND | TTF_SUBCLASS | TTF_TRANSPARENT),
+        uFlags: TOOLTIP_FLAGS(TTF_IDISHWND | TTF_SUBCLASS),
         hwnd: owner,
         uId: target.0 as usize,
         rect: RECT::default(),
@@ -377,8 +377,12 @@ unsafe fn attach_tooltip(tooltip: HWND, owner: HWND, target: HWND, text: &str, s
         lParam: LPARAM(0),
         lpReserved: std::ptr::null_mut(),
     };
-    SendMessageW(tooltip, TTM_ADDTOOLW, WPARAM(0), LPARAM((&mut info as *mut TTTOOLINFOW) as isize));
-    storage.push(wide);
+    // Let the common-controls tooltip subclass the actual child HWND. TTF_TRANSPARENT
+    // is intentionally omitted: it can interfere with hover tracking on some controls.
+    let added = SendMessageW(tooltip, TTM_ADDTOOLW, WPARAM(0), LPARAM((&mut info as *mut TTTOOLINFOW) as isize));
+    if added.0 != 0 {
+        storage.push(wide);
+    }
 }
 
 fn show_settings_page(index: usize) {
@@ -414,7 +418,6 @@ const TTM_SETDELAYTIME: u32 = WM_USER + 3;
 const TTM_SETMAXTIPWIDTH: u32 = WM_USER + 24;
 const TTF_IDISHWND: u32 = 0x0001;
 const TTF_SUBCLASS: u32 = 0x0010;
-const TTF_TRANSPARENT: u32 = 0x0100;
 
 /// Returns `None` if the app is not ready or already borrowed (re-entrant message).
 fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
