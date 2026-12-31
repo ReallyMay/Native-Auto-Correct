@@ -360,8 +360,8 @@ thread_local!(static SETTINGS_UI: RefCell<Option<SettingsUi>> = const { RefCell:
 unsafe fn attach_tooltip(tooltip: HWND, owner: HWND, target: HWND, text: &str, storage: &mut Vec<Box<[u16]>>) {
     if target.0.is_null() { return; }
     let mut wide = text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>().into_boxed_slice();
-    let mut info = TOOLINFOW {
-        cbSize: std::mem::size_of::<TOOLINFOW>() as u32,
+    let mut info = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
         uFlags: TOOLTIP_FLAGS(TTF_IDISHWND | TTF_SUBCLASS),
         hwnd: owner,
         uId: target.0 as usize,
@@ -371,7 +371,7 @@ unsafe fn attach_tooltip(tooltip: HWND, owner: HWND, target: HWND, text: &str, s
         lParam: LPARAM(0),
         lpReserved: std::ptr::null_mut(),
     };
-    SendMessageW(tooltip, TTM_ADDTOOLW, WPARAM(0), LPARAM((&mut info as *mut TOOLINFOW) as isize));
+    SendMessageW(tooltip, TTM_ADDTOOLW, WPARAM(0), LPARAM((&mut info as *mut TTTOOLINFOW) as isize));
     storage.push(wide);
 }
 
