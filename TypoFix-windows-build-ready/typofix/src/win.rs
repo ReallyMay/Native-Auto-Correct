@@ -590,7 +590,7 @@ impl App {
                 // Keep each control identifiable; the assigned key is shown in
                 // the status line while rebinding rather than replacing its label.
                 let label = if self.suggestion_capturing == Some(i) {
-                    format!("Press a key for Suggestion {}", i + 1)
+                    format!("Press key {}", i + 1)
                 } else {
                     format!("Suggestion {}", i + 1)
                 };
