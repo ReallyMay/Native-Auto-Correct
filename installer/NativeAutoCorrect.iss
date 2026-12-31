@@ -56,23 +56,29 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch Native Auto Correct"; Fl
 
 [Code]
 var
-  KeepPersonalDataPage: TInputOptionWizardPage;
+  KeepPersonalData: Boolean;
 
-procedure InitializeUninstallWizard;
+function InitializeUninstall: Boolean;
 begin
-  KeepPersonalDataPage := CreateInputOptionPage(
-    wpWelcome,
-    'Preserve personal data',
-    'Choose whether to keep your Native Auto Correct personal data.',
-    'By default, uninstall removes all Native Auto Correct data from this Windows account. ' +
-    'Select the option below to export your personal data for a future reinstall.',
-    False,
-    False
-  );
-  KeepPersonalDataPage.Add(
-    'Save my personal dictionary, You Suck at Typing data, excluded apps and games, and log files'
-  );
-  KeepPersonalDataPage.Values[0] := False;
+  Result := True;
+  KeepPersonalData := False;
+  if not UninstallSilent then begin
+    case MsgBox(
+      'Do you want to save your personal dictionary, You Suck at Typing data, ' +
+      'excluded apps and games, and diagnostic/performance logs before removing Native Auto Correct?' +
+      #13#10 + #13#10 +
+      'Yes: export that data to your Documents folder, then remove the app and its original data.' +
+      #13#10 +
+      'No: remove the app and all of its data.' +
+      #13#10 +
+      'Cancel: stop uninstalling.',
+      mbConfirmation, MB_YESNOCANCEL
+    ) of
+      IDYES: KeepPersonalData := True;
+      IDNO: KeepPersonalData := False;
+      IDCANCEL: Result := False;
+    end;
+  end;
 end;
 
 function CopyIfPresent(const SourceFile, DestFile: String): Boolean;
@@ -90,12 +96,12 @@ var
   SourceFile, DestFile: String;
 begin
   Result := True;
-  if FindFirst(SourceDir + '\\' + Pattern, FindRec) then begin
+  if FindFirst(SourceDir + '\' + Pattern, FindRec) then begin
     try
       repeat
         if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then begin
-          SourceFile := SourceDir + '\\' + FindRec.Name;
-          DestFile := DestDir + '\\' + FindRec.Name;
+          SourceFile := SourceDir + '\' + FindRec.Name;
+          DestFile := DestDir + '\' + FindRec.Name;
           ForceDirectories(DestDir);
           if not FileCopy(SourceFile, DestFile, False) then
             Result := False;
@@ -111,30 +117,30 @@ function SavePersonalData: Boolean;
 var
   DataDir, ExportDir, RestoreDir, LogsDir: String;
 begin
-  DataDir := ExpandConstant('{userappdata}\\Native Auto Correct');
-  ExportDir := ExpandConstant('{userdocs}\\Native Auto Correct Uninstall Backup');
-  RestoreDir := ExportDir + '\\Backup';
-  LogsDir := ExportDir + '\\Logs';
+  DataDir := ExpandConstant('{userappdata}\Native Auto Correct');
+  ExportDir := ExpandConstant('{userdocs}\Native Auto Correct Uninstall Backup');
+  RestoreDir := ExportDir + '\Backup';
+  LogsDir := ExportDir + '\Logs';
   Result := True;
 
-  if not CopyIfPresent(DataDir + '\\personal_words.txt', RestoreDir + '\\personal_words.txt') then Result := False;
-  if not CopyIfPresent(DataDir + '\\personal.txt', RestoreDir + '\\personal.txt') then Result := False;
-  if not CopyIfPresent(DataDir + '\\rejected.txt', RestoreDir + '\\rejected.txt') then Result := False;
-  if not CopyIfPresent(DataDir + '\\stats.tsv', RestoreDir + '\\stats.tsv') then Result := False;
-  if not CopyIfPresent(DataDir + '\\corrected_words.tsv', RestoreDir + '\\corrected_words.tsv') then Result := False;
-  if not CopyIfPresent(DataDir + '\\excluded_apps.txt', RestoreDir + '\\excluded_apps.txt') then Result := False;
+  if not CopyIfPresent(DataDir + '\personal_words.txt', RestoreDir + '\personal_words.txt') then Result := False;
+  if not CopyIfPresent(DataDir + '\personal.txt', RestoreDir + '\personal.txt') then Result := False;
+  if not CopyIfPresent(DataDir + '\rejected.txt', RestoreDir + '\rejected.txt') then Result := False;
+  if not CopyIfPresent(DataDir + '\stats.tsv', RestoreDir + '\stats.tsv') then Result := False;
+  if not CopyIfPresent(DataDir + '\corrected_words.tsv', RestoreDir + '\corrected_words.tsv') then Result := False;
+  if not CopyIfPresent(DataDir + '\excluded_apps.txt', RestoreDir + '\excluded_apps.txt') then Result := False;
   if not ExportLogFiles(DataDir, LogsDir, 'diagnostics-*.log') then Result := False;
   if not ExportLogFiles(DataDir, LogsDir, 'performance-*.log') then Result := False;
 
   if Result then begin
     ForceDirectories(ExportDir);
     SaveStringToFile(
-      ExportDir + '\\README.txt',
+      ExportDir + '\README.txt',
       'Native Auto Correct personal-data export' + #13#10 + #13#10 +
       'Your personal vocabulary, correction feedback and statistics, excluded apps and games, ' +
       'and diagnostic/performance logs were saved here.' + #13#10 + #13#10 +
       'To restore the supported personal data after reinstalling, copy the included Backup folder ' +
-      'into %APPDATA%\\Native Auto Correct, replacing the Backup folder if prompted, then use ' +
+      'into %APPDATA%\Native Auto Correct, replacing the Backup folder if prompted, then use ' +
       'Tools > Restore in Native Auto Correct. To restore logs, copy the files from Logs into the ' +
       'same Native Auto Correct data folder.' + #13#10 + #13#10 +
       'Application settings were intentionally not preserved so a fresh install starts clean.',
@@ -148,16 +154,16 @@ var
   DataDir, LegacyDir: String;
 begin
   if CurUninstallStep = usPostUninstall then begin
-    DataDir := ExpandConstant('{userappdata}\\Native Auto Correct');
-    LegacyDir := ExpandConstant('{userappdata}\\TypoFix');
+    DataDir := ExpandConstant('{userappdata}\Native Auto Correct');
+    LegacyDir := ExpandConstant('{userappdata}\TypoFix');
 
-    if KeepPersonalDataPage.Values[0] then begin
+    if KeepPersonalData then begin
       if SavePersonalData then begin
         DelTree(DataDir, True, True, True);
         DelTree(LegacyDir, True, True, True);
         MsgBox(
           'Your selected personal data was saved to:' + #13#10 +
-          ExpandConstant('{userdocs}\\Native Auto Correct Uninstall Backup') + #13#10 + #13#10 +
+          ExpandConstant('{userdocs}\Native Auto Correct Uninstall Backup') + #13#10 + #13#10 +
           'Application files, settings, and the original data folders have been removed.',
           mbInformation, MB_OK
         );
