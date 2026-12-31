@@ -1392,7 +1392,7 @@ fn stats_text(tab: usize) -> String {
                 count_b.cmp(count_a).then_with(|| word_a.cmp(word_b))
             });
             if words.is_empty() { "No corrected words recorded yet.".to_string() }
-            else { words.into_iter().map(|(word, count)| format!("{word}\\t{count}")).collect::<Vec<_>>().join("\r\n") }
+            else { words.into_iter().map(|(word, count)| format!("{word}    {count}")).collect::<Vec<_>>().join("\r\n") }
         }
         1 => {
             if a.profile.rejected_pairs.is_empty() { "No rejected corrections recorded yet.".to_string() }
