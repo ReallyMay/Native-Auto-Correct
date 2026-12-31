@@ -92,8 +92,8 @@ impl Profile {
 
     fn save_word_counts(&self) {
         let body = self.corrected_words.iter()
-            .map(|(word, count)| format!("{word}\\t{count}"))
-            .collect::<Vec<_>>().join("\\n");
+            .map(|(word, count)| format!("{word}\t{count}"))
+            .collect::<Vec<_>>().join("\n");
         let _ = atomic_write(&self.dir.join("corrected_words.tsv"), &body);
     }
 
@@ -146,7 +146,7 @@ fn read_lines(path: &Path) -> Vec<String> {
 
 fn read_word_counts(path: &Path) -> BTreeMap<String, u64> {
     read_lines(path).into_iter().filter_map(|line| {
-        let (word, count) = line.split_once('\\t')?;
+        let (word, count) = line.split_once('\t')?;
         let word = word.trim().to_lowercase();
         let count = count.parse::<u64>().ok()?;
         (valid_word(&word) && count > 0).then_some((word, count))
